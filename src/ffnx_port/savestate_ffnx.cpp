@@ -34,6 +34,8 @@ void stop_music_for_channel(int channel);   // music.cpp
 extern struct deferred_draw *deferred_draws;
 extern uint32_t num_deferred;
 extern struct deferred_sorted_draw *deferred_sorted_draws;
+extern char *kernel2_sections[20];                          // ff7/kernel.cpp
+extern uint32_t kernel2_section_counter;
 extern uint32_t num_sorted_deferred;
 extern "C" uint32_t universal_buttons_ss_count();          // ff7/universal_buttons.cpp
 extern "C" void universal_buttons_ss_get(uint32_t *out);
@@ -72,6 +74,7 @@ int ss_save(void *, ff7_ss_writer put, void *buf) {
 // default_texture_id, saveload.cpp), and destroying a bgfx handle twice frees whatever got it
 // next.
 void ss_before_load(void *) {
+    ffnx_ss_loads++;                    // ffnx_guest.h: blocks FFNx keeps in the game heap are gone
     std::set<uint32_t> gone;
     for (uint32_t a : g_sets) {
         struct ff7_texture_set *ts = (struct ff7_texture_set *)G2H(a);
@@ -326,47 +329,31 @@ void files_after_load(void *) {
 }
 const ff7_savestate_hook g_files_hook = { "ffnx-files", nullptr, files_save, files_before_load, files_restore, files_after_load };
 
+// ---- the kernel texts (ff7/kernel.cpp): FFNx keeps pointers to the sections it read from
+// kernel2.bin into the game heap. Where they are depends on what was allocated before them.
+int kernel2_save(void *, ff7_ss_writer put, void *buf) {
+    uint32_t v[21] = { kernel2_section_counter };
+    for (int i = 0; i < 20; i++) v[1 + i] = (uint32_t)(uintptr_t)kernel2_sections[i];
+    return put(buf, v, sizeof v);
+}
+void kernel2_restore(void *, const void *data, size_t n) {
+    uint32_t v[21];
+    if (n != sizeof v) return;
+    std::memcpy(v, data, sizeof v);
+    if (v[0] > 20) return;
+    kernel2_section_counter = v[0];
+    for (int i = 0; i < 20; i++) kernel2_sections[i] = (char *)(uintptr_t)v[1 + i];
+}
+const ff7_savestate_hook g_kernel2_hook = { "ffnx-kernel2", nullptr, kernel2_save, nullptr, kernel2_restore, nullptr };
+
 struct Register {
     Register() { ff7_savestate_register(&g_hook); ff7_savestate_register(&g_facial_hook); ff7_savestate_register(&g_scene_hook); ff7_savestate_register(&g_prompts_hook);
-                 ff7_savestate_register(&g_deferred_hook); ff7_savestate_register(&g_files_hook); }
+                 ff7_savestate_register(&g_deferred_hook); ff7_savestate_register(&g_kernel2_hook);
+                 ff7_savestate_register(&g_files_hook); }
 } g_register;
 
 }  // namespace
 
-
-// ---- FF7_IOS_SS_BUFFERS: FFNx's texture conversion buffer is in game memory, its address in a host static
-extern uint32_t *image_data_cache;          // common.cpp
-extern uint32_t image_data_size_cache;
-namespace {
-struct SavedBuffers { uint32_t cache, cache_size; };
-int buffers_save(void *, ff7_ss_writer put, void *buf) {
-    SavedBuffers b{ guest::to_va(image_data_cache), image_data_size_cache };
-    return put(buf, &b, sizeof b);
-}
-uint32_t g_cache_was;
-}  // namespace
-extern "C" uint32_t ffnx_ss_load_generation = 0;   // FF7_IOS_SS_SCRATCH (include/ffnx_guest.h)
-namespace {
-void buffers_before_load(void *) {
-    ffnx_ss_load_generation++;   // FF7_IOS_SS_SCRATCH
-    // the memory they point to is about to become the state's: forget it (never free it)
-    g_cache_was = guest::to_va(image_data_cache);
-    image_data_cache = nullptr;
-    image_data_size_cache = 0;
-}
-void buffers_restore(void *, const void *data, size_t n) {
-    if (n != sizeof(SavedBuffers)) return;   // an older record: stay forgotten, allocated afresh
-    SavedBuffers b;
-    std::memcpy(&b, data, sizeof b);
-    image_data_cache = guest::ptr_of<uint32_t>(b.cache);
-    image_data_size_cache = image_data_cache ? b.cache_size : 0;
-    ffnx_info("savestate: texture buffer 0x%08X -> 0x%08X (the state's)\n", g_cache_was, b.cache);
-}
-// its restore runs as the state's records are read, before any hook's after_load (the texture
-// rebuild converts textures with image_data_cache)
-const ff7_savestate_hook g_buffers_hook = { "ffnx-buffers", nullptr, buffers_save, buffers_before_load, buffers_restore, nullptr };
-struct RegisterBuffers { RegisterBuffers() { ff7_savestate_register(&g_buffers_hook); } } g_register_buffers;
-}  // namespace
 
 extern "C" int ff7_ss_driver_mode(void) {
     struct game_mode *m = getmode_cached();
