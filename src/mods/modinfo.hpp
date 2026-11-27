@@ -40,6 +40,7 @@ struct ConfigOption {
     std::string id, name, description, type;           // type: "Bool" or "List"
     int default_value = 0;
     std::vector<std::pair<int, std::string>> values;    // List choices (value, name)
+    std::vector<std::string> value_previews;            // each choice's PreviewFile ("" = none; GitHub #94)
 };
 
 struct ModFolder {

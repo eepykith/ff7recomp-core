@@ -168,8 +168,13 @@ bool parse_mod_xml(const std::string &xml, ModInfo &m, std::string &error) {
             o.id = text(n, "ID");
             o.description = text(n, "Description");
             for (pugi::xml_node v : n.children())
-                if (v.type() == pugi::node_element && ieq(v.name(), "Option"))
+                if (v.type() == pugi::node_element && ieq(v.name(), "Option")) {
                     o.values.emplace_back(v.attribute("Value").as_int(), v.attribute("Name").value());
+                    // the picture 7th Heaven shows for this choice: an attribute, or now and then a child
+                    std::string pf = trim(v.attribute("PreviewFile").value());
+                    if (pf.empty()) pf = text(v, "PreviewFile");
+                    o.value_previews.push_back(pf);
+                }
             m.options.push_back(std::move(o));
         } else if (ieq(k, "ModFolder")) {
             ModFolder f;
