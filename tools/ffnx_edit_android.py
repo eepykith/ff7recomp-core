@@ -1909,6 +1909,46 @@ EDITS = [
      '\t}\n'
      '\n'
      '\t// Allocate the new field file\n'),
+    # GitHub #97: FFNx 8a1e9afe draws the head's first textured groups (and group 3) unlit at full
+    # white, taking them for the eyes and mouth. In vanilla heads they are: small quads. In
+    # NinoStyle's chibi heads the first textured group is the whole face, so Barret's, Red XIII's
+    # and Cait Sith's heads came out glowing white. A group now counts as an eye or mouth only
+    # when it is small next to the head: at most a quarter of its triangles and at most half its
+    # size. Anything bigger is lit like the rest of the model again (FFNx before 8a1e9afe).
+    ('ff7/field/kawai_eyetx.cpp',
+     '                        cache.facial_primitives[2] = polygon_set->indexed_primitives[3];\n'
+     '                }\n',
+     '                        cache.facial_primitives[2] = polygon_set->indexed_primitives[3];\n'
+     '                    // FF7Recomp (#97): only small groups are eyes or mouths (chibi faces are whole groups)\n'
+     '                    uint32_t head_tris = 0;\n'
+     '                    float head_lo[3] = { 1e30f, 1e30f, 1e30f }, head_hi[3] = { -1e30f, -1e30f, -1e30f };\n'
+     '                    auto extent = [](const indexed_primitive *p, float *lo, float *hi) {\n'
+     '                        for (uint32_t v = 0; v < p->vertexcount; ++v)\n'
+     '                        {\n'
+     '                            const float c[3] = { p->vertices[v]._.x, p->vertices[v]._.y, p->vertices[v]._.z };\n'
+     '                            for (int a = 0; a < 3; ++a) { if (c[a] < lo[a]) lo[a] = c[a]; if (c[a] > hi[a]) hi[a] = c[a]; }\n'
+     '                        }\n'
+     '                    };\n'
+     '                    for (uint32_t g = 0; g < polygon_set->numgroups; ++g)\n'
+     '                    {\n'
+     '                        const indexed_primitive *p = polygon_set->indexed_primitives[g];\n'
+     '                        if (!p || !p->vertices) continue;\n'
+     '                        head_tris += p->indexcount / 3;\n'
+     '                        extent(p, head_lo, head_hi);\n'
+     '                    }\n'
+     '                    float head_size = 0.0f;\n'
+     '                    for (int a = 0; a < 3; ++a) head_size = std::max(head_size, head_hi[a] - head_lo[a]);\n'
+     '                    for (auto &facial : cache.facial_primitives)\n'
+     '                    {\n'
+     '                        if (!facial) continue;\n'
+     '                        if (!facial->vertices || !facial->vertexcount || facial->indexcount / 3 * 4 > head_tris) { facial = nullptr; continue; }\n'
+     '                        float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };\n'
+     '                        extent(facial, lo, hi);\n'
+     '                        float size = 0.0f;\n'
+     '                        for (int a = 0; a < 3; ++a) size = std::max(size, hi[a] - lo[a]);\n'
+     '                        if (size > 0.5f * head_size) facial = nullptr;\n'
+     '                    }\n'
+     '                }\n'),
 ]
 
 
