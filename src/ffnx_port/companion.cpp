@@ -15,6 +15,7 @@ extern "C" {
 #include <chrono>
 #include <mutex>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include "common.h"
@@ -70,7 +71,7 @@ constexpr uint32_t k_field_uc = 0xCC040C;
 // A cutscene: a movie playing, or a field scene running with the player's control taken.
 bool cinematic(int mode) {
     if (ff7_externals.movie_object && ff7_externals.movie_object->is_playing) return true;
-    return mode == MODE_FIELD && *(const volatile uint8_t *)G2H(k_field_uc) != 0;
+    return mode == MODE_FIELD && *(const volatile uint8_t *)(uintptr_t)k_field_uc != 0;
 }
 
 }  // namespace
@@ -349,15 +350,21 @@ std::string build_snapshot() {
     char loc[64] = "";
     uint32_t seconds = 0;
     ff7_ss_location(loc, sizeof loc, &seconds);
+    // The Game Moment (story progress: field bank 1 word 0, savemap +0xBA4) for the missable
+    // warnings (Missables.java). FF7_TEST_GM=n in env.txt makes the panels think the story is at n.
+    uint16_t moment;
+    std::memcpy(&moment, reinterpret_cast<const uint8_t *>(sm) + 0xBA4, 2);
+    static const int test_gm = std::getenv("FF7_TEST_GM") ? std::atoi(std::getenv("FF7_TEST_GM")) : -1;
+    const int gm_now = test_gm >= 0 ? test_gm : (int)moment;
     for (char *p = loc; *p; p++) if (*p == '"' || *p == '\\') *p = ' ';
 
     std::string j;
     j.reserve(2048);
     char b[512];
     snprintf(b, sizeof b, "{\"ready\":1,\"mode\":\"%s\",\"loc\":\"%s\",\"gil\":%u,\"time\":%u,\"speed2x\":%d,"
-             "\"speed\":%d,\"speedx\":\"%g\",\"slow\":%d,\"noenc\":%d,\"bplus\":%d,\"cine\":%d,\"party\":[",
+             "\"speed\":%d,\"speedx\":\"%g\",\"gm\":%d,\"slow\":%d,\"noenc\":%d,\"bplus\":%d,\"cine\":%d,\"party\":[",
              mode_name(mode), loc, sm->gil, seconds, gamehacks.getCurrentSpeedhack() > 1.0 ? 1 : 0,
-             ff7_booster_speed(), ff7_booster_speed_x(), ff7_booster_slow(), ff7_booster_no_encounters(), ff7_booster_battle, cinematic(mode) ? 1 : 0);
+             ff7_booster_speed(), ff7_booster_speed_x(), gm_now, ff7_booster_slow(), ff7_booster_no_encounters(), ff7_booster_battle, cinematic(mode) ? 1 : 0);
     j += b;
     {
         char at[96];
