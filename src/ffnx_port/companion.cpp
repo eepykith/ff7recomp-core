@@ -311,6 +311,7 @@ extern "C" void ff7_achievements_frame();                       // achievements.
 extern "C" unsigned ff7_achievements_last(char *title, unsigned size, unsigned *points);
 extern "C" void ff7_boosters_command(int cmd);
 extern "C" int ff7_booster_speed();
+extern "C" double ff7_booster_speed_x();
 extern "C" int ff7_booster_slow();
 extern "C" int ff7_booster_no_encounters();
 extern "C" int ff7_booster_battle;
@@ -354,9 +355,9 @@ std::string build_snapshot() {
     j.reserve(2048);
     char b[512];
     snprintf(b, sizeof b, "{\"ready\":1,\"mode\":\"%s\",\"loc\":\"%s\",\"gil\":%u,\"time\":%u,\"speed2x\":%d,"
-             "\"speed\":%d,\"slow\":%d,\"noenc\":%d,\"bplus\":%d,\"cine\":%d,\"party\":[",
+             "\"speed\":%d,\"speedx\":\"%g\",\"slow\":%d,\"noenc\":%d,\"bplus\":%d,\"cine\":%d,\"party\":[",
              mode_name(mode), loc, sm->gil, seconds, gamehacks.getCurrentSpeedhack() > 1.0 ? 1 : 0,
-             ff7_booster_speed(), ff7_booster_slow(), ff7_booster_no_encounters(), ff7_booster_battle, cinematic(mode) ? 1 : 0);
+             ff7_booster_speed(), ff7_booster_speed_x(), ff7_booster_slow(), ff7_booster_no_encounters(), ff7_booster_battle, cinematic(mode) ? 1 : 0);
     j += b;
     {
         char at[96];

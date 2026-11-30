@@ -83,8 +83,12 @@ constexpr uint32_t k_party_rec = 0xDBA498 + 0x10, k_party_rec_stride = 0x440;
 // party's Limit ready bits.
 constexpr uint32_t k_limit = 0x9A8DC0, k_limit_stride = 0x34, k_limit_ready = 0x9A889E;
 
-// files/boosters.txt beside the game folder (as quickboot.txt): "speed=3", "encounters=off",
-// "battle=on", one per line. Written by the launcher at Play.
+// What the speed button (bottom screen, L3+R1) steps through (FF8Recomp #18, all ports):
+// 0 = 1x 2x 3x, 1 = 1x 1.5x 2x 3x, 2 = 1.5x on/off, 3 = 2x on/off. boosters.txt "speedsteps=N".
+int g_speed_steps = 0;
+
+// files/boosters.txt beside the game folder (as quickboot.txt): "speed=3" (or 1.5),
+// "encounters=off", "battle=on", one per line. Written by the launcher at Play.
 void read_defaults() {
     char cwd[512], path[600];
     if (!getcwd(cwd, sizeof cwd)) return;
@@ -96,8 +100,11 @@ void read_defaults() {
         char key[32] = "", val[32] = "";
         if (std::sscanf(line, " %31[^= ] = %31s", key, val) != 2) continue;
         if (!std::strcmp(key, "speed")) {
-            const int s = std::atoi(val);
-            if (s >= 1 && s <= 3) gamehacks.companionSetSpeed((double)s);
+            const double s = std::atof(val);
+            if (s >= 1.0 && s <= 3.0) gamehacks.companionSetSpeed(s);
+        } else if (!std::strcmp(key, "speedsteps")) {
+            const int n = std::atoi(val);
+            if (n >= 0 && n <= 3) g_speed_steps = n;
         } else if (!std::strcmp(key, "encounters")) {
             gamehacks.companionSetBattles(std::strcmp(val, "off") != 0);
         } else if (!std::strcmp(key, "battle")) {
@@ -128,8 +135,8 @@ void read_defaults() {
         if (site[0] == 0xE8 && k_spoils_call + 5 + (uint32_t)rel == k_spoils_callee) replace_call(k_spoils_call, &spoils_hook);
         else std::fprintf(stderr, "[boosters] battle spoils code changed (a mod?): gil/EXP/AP boosters off\n");
     }
-    std::fprintf(stderr, "[boosters] defaults: speed %.0fx, random battles %s, battle enhancement %s, frame skipping %s\n",
-                 gamehacks.getCurrentSpeedhack(), gamehacks.companionBattlesWanted() ? "on" : "off",
+    std::fprintf(stderr, "[boosters] defaults: speed %gx (button steps %d), random battles %s, battle enhancement %s, frame skipping %s\n",
+                 gamehacks.getCurrentSpeedhack(), g_speed_steps, gamehacks.companionBattlesWanted() ? "on" : "off",
                  ff7_booster_battle ? "on" : "off", g_frameskip ? "on" : "off");
 }
 
@@ -160,9 +167,16 @@ void ff7_boosters_toggle_battle() {
 
 extern "C" void ff7_boosters_command(int cmd) {
     switch (cmd) {
-    case 1: {   // speed: 1x -> 2x -> 3x -> 1x
+    case 1: {   // speed, by Settings > Game boosters > Speed button (g_speed_steps)
         const double now = gamehacks.getCurrentSpeedhack();
-        gamehacks.companionSetSpeed(now < 0.9 ? 1.0 : now < 1.5 ? 2.0 : now < 2.5 ? 3.0 : 1.0);
+        double next;
+        switch (g_speed_steps) {
+        case 1:  next = now < 0.9 ? 1.0 : now < 1.25 ? 1.5 : now < 1.75 ? 2.0 : now < 2.5 ? 3.0 : 1.0; break;   // 1 1.5 2 3
+        case 2:  next = now > 1.01 ? 1.0 : 1.5; break;                                                     // 1.5 on/off
+        case 3:  next = now > 1.01 ? 1.0 : 2.0; break;                                                     // 2 on/off
+        default: next = now < 0.9 ? 1.0 : now < 1.5 ? 2.0 : now < 2.5 ? 3.0 : 1.0; break;                 // 1 2 3
+        }
+        gamehacks.companionSetSpeed(next);
         break;
     }
     case 4: gamehacks.companionSetBattles(!gamehacks.companionBattlesWanted()); break;
@@ -197,7 +211,10 @@ extern "C" bool ffnx_frame_skip_next(bool movie) {
 
 // Slow motion in percent of normal speed (50, 25), 0 when off.
 extern "C" int ff7_booster_slow() { const double s = gamehacks.getCurrentSpeedhack(); return s < 0.99 ? (int)(s * 100 + 0.5) : 0; }
-extern "C" int ff7_booster_speed() { return (int)(gamehacks.getCurrentSpeedhack() + 0.5); }
+// Whole multiple, rounded up, so a fraction such as 1.5x still reads as "on" (> 1);
+// ff7_booster_speed_x() is the exact one for labels.
+extern "C" int ff7_booster_speed() { const double s = gamehacks.getCurrentSpeedhack(); return s > 1.01 ? (int)(s + 0.999) : 1; }
+extern "C" double ff7_booster_speed_x() { const double s = gamehacks.getCurrentSpeedhack(); return s > 1.01 ? s : 1.0; }
 extern "C" int ff7_booster_no_encounters() { return gamehacks.companionBattlesWanted() ? 0 : 1; }
 
 // Enhanced Stock UI (2.967+) with "No Help/Action Boxes" (its default) loses the battle help
