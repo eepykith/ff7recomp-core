@@ -1949,6 +1949,26 @@ EDITS = [
      '                        if (size > 0.5f * head_size) facial = nullptr;\n'
      '                    }\n'
      '                }\n'),
+    # GitHub #96 follow-up: Advanced lighting off in battles (ff7r_lighting_off_in_battle), for
+    # phones that run it in fields and on the world map but slow down in battles. FFNx reads
+    # enable_lighting per draw (its logo already switches it off and back at run time); with the
+    # option on, it is off while the game is in battle and back on afterwards. Switched after the
+    # frame is shown, so no frame is half lit.
+    ('cfg.cpp', 'bool enable_lighting;\n',
+     'bool enable_lighting;\nbool ff7r_lighting_off_in_battle;   // FF7Recomp (#96)\n'),
+    ('cfg.cpp', '\tenable_lighting = config["enable_lighting"].value_or(false);\n',
+     '\tenable_lighting = config["enable_lighting"].value_or(false);\n'
+     '\tff7r_lighting_off_in_battle = enable_lighting && config["ff7r_lighting_off_in_battle"].value_or(false);   // FF7Recomp (#96)\n'),
+    ('common.cpp', '\tnewRenderer.show();\n',
+     '\tnewRenderer.show();\n\n'
+     '\t// FF7Recomp (#96): Advanced lighting off in battles, back on after\n'
+     '\tif (!ff8)\n'
+     '\t{\n'
+     '\t\textern bool ff7r_lighting_off_in_battle;   // cfg.cpp\n'
+     '\t\tstatic bool ff7r_lit_off = false;\n'
+     '\t\tconst bool battle = ff7r_lighting_off_in_battle && mode->driver_mode == MODE_BATTLE;\n'
+     '\t\tif (battle != ff7r_lit_off) { enable_lighting = !battle; ff7r_lit_off = battle; }\n'
+     '\t}\n'),
 ]
 
 
