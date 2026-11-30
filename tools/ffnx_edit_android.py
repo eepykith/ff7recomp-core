@@ -1969,6 +1969,37 @@ EDITS = [
      '\t\tconst bool battle = ff7r_lighting_off_in_battle && mode->driver_mode == MODE_BATTLE;\n'
      '\t\tif (battle != ff7r_lit_off) { enable_lighting = !battle; ff7r_lit_off = battle; }\n'
      '\t}\n'),
+    # GitHub #96 follow-up 2: with Advanced lighting on, FFNx NOPs the game's own battle shadow
+    # draw call at start-up (its shadow map draws them instead). With lighting off in battles the
+    # shadow map is off too, so battle models had no shadow at all. Keep the original bytes and put
+    # them back while lighting is off for a battle (the lift picks original or NOP'd code from the
+    # bytes in memory: RECOMP_CODE_MATCH), and NOP them again afterwards.
+    ('ff7_opengl.cpp', 'void ff7_init_hooks(struct game_obj *_game_object)\n',
+     '// FF7Recomp (#96): the battle shadow draw call FFNx NOPs with Advanced lighting on\n'
+     'uint32_t ff7r_battle_shadow_va = 0;\n'
+     'unsigned char ff7r_battle_shadow_orig[78];\n\n'
+     'void ff7_init_hooks(struct game_obj *_game_object)\n'),
+    ('ff7_opengl.cpp',
+     '\tif(enable_lighting)\n\t    memset_code(ff7_externals.battle_sub_42F3E8 + 0xD7D, 0x90, 78); // Disable battle shadow draw call\n',
+     '\tif(enable_lighting)\n'
+     '\t{\n'
+     '\t\tff7r_battle_shadow_va = ff7_externals.battle_sub_42F3E8 + 0xD7D;   // FF7Recomp (#96)\n'
+     '\t\tmemcpy(ff7r_battle_shadow_orig, (const void *)(uintptr_t)ff7r_battle_shadow_va, sizeof(ff7r_battle_shadow_orig));\n'
+     '\t    memset_code(ff7_externals.battle_sub_42F3E8 + 0xD7D, 0x90, 78); // Disable battle shadow draw call\n'
+     '\t}\n'),
+    ('common.cpp',
+     '\t\tif (battle != ff7r_lit_off) { enable_lighting = !battle; ff7r_lit_off = battle; }\n',
+     '\t\tif (battle != ff7r_lit_off)\n'
+     '\t\t{\n'
+     '\t\t\tenable_lighting = !battle; ff7r_lit_off = battle;\n'
+     '\t\t\t// the game\'s own battle shadows while the shadow map is off\n'
+     '\t\t\textern uint32_t ff7r_battle_shadow_va; extern unsigned char ff7r_battle_shadow_orig[78];   // ff7_opengl.cpp\n'
+     '\t\t\tif (ff7r_battle_shadow_va)\n'
+     '\t\t\t{\n'
+     '\t\t\t\tif (battle) memcpy((void *)(uintptr_t)ff7r_battle_shadow_va, ff7r_battle_shadow_orig, sizeof(ff7r_battle_shadow_orig));\n'
+     '\t\t\t\telse memset((void *)(uintptr_t)ff7r_battle_shadow_va, 0x90, sizeof(ff7r_battle_shadow_orig));\n'
+     '\t\t\t}\n'
+     '\t\t}\n'),
 ]
 
 
