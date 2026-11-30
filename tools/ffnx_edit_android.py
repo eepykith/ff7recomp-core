@@ -1452,6 +1452,16 @@ EDITS = [
      '#ifdef FFNX_ANDROID\n'
      '    ffnx_skip_frame = ffnx_frame_skip_next(internalState.bIsMovie);   // FF7Recomp: the next frame\n'
      '#endif\n'),
+    # GitHub #96: Advanced lighting's shadow map pass submits to bgfx view 0 itself, not through
+    # draw(), so a sped-up frame that is not shown still drew its models into the shadow map: at
+    # 8x the shown frame's map held the shadows of the 7 frames before, flickering as big
+    # stray shadows around the room. Skipped frames now draw nothing there either.
+    ('renderer.cpp',
+     'void Renderer::drawToShadowMap(bool uniformsAlreadyAttached, bool texturesAlreadyAttached)\n{\n',
+     'void Renderer::drawToShadowMap(bool uniformsAlreadyAttached, bool texturesAlreadyAttached)\n{\n'
+     '#ifdef FFNX_ANDROID\n'
+     '    if (ffnx_skip_frame) return;       // FF7Recomp (#96): a sped-up frame that is not shown\n'
+     '#endif\n'),
     ('renderer.cpp', '#include "image/image.h"\n',
      '#include "image/image.h"\n'
      '#ifdef FFNX_ANDROID\n'

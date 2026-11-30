@@ -1402,6 +1402,10 @@ extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned
     std::lock_guard<std::mutex> lk(g.lock);
     if (g.map.empty()) return nullptr;
     const std::string rel = norm_key(rel_in);
+    // GitHub #96: FFNx's field shadow shaders stay ours. Mods ship them built from FFNx for PC,
+    // where the fade that keeps a model's shadow off the floors below it (stacked fields such as
+    // Fort Condor's shop) exists only for Direct3D 11: their Vulkan copy has none.
+    if (rel.compare(0, 8, "shaders/") == 0 && rel.find("ffnx.field.shadow.") != std::string::npos) return nullptr;
     // The folders 7th Heaven watches, most specific first (GameLauncher MonitorPaths: the
     // data folder and FFNx's texture folder, then Settings.ExtraFolders -- FFNx's direct/
     // (LGP entries: a mod's char/x.hrc is read as direct/char/x.hrc), music/, sfx/, ... --
