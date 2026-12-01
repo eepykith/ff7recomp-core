@@ -290,6 +290,13 @@ extern "C" void ff7_boosters_frame() {
     for (int slot = 0; slot < 3; slot++) {
         battle_actor_vars &a = ff7_externals.battle_context->actor_vars[slot];
         if (a.maxHP <= 0) continue;
+        // a member already knocked out (Death, status bit 0) gets up again: full HP alone left
+        // them lying down with the HP drawn (Battle+ pressed after a KO)
+        if (a.statusMask & 1u) {
+            std::fprintf(stderr, "[boosters] battle enhancement: reviving slot %d (status %08X, active %04X)\n", slot,
+                         a.statusMask, ff7_externals.battle_context->activeAlliesMask);
+            a.statusMask &= ~1u;
+        }
         a.currentHP = a.maxHP;
         a.currentMP = a.maxMP;
         // the battle's two other copies (1.02 US): the 0x44-byte party records beside the ATB

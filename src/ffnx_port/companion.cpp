@@ -28,6 +28,8 @@ extern "C" {
 
 extern "C" void ff7_ss_location(char *out, unsigned n, uint32_t *play_seconds);   // savestate_ffnx.cpp
 std::string ffnx_companion_layout_json();                                          // companion_render.cpp
+std::string ff7_bm_json();                                                         // battle_menu.cpp
+extern "C" void ff7_bm_tick();
 
 namespace {
 
@@ -437,7 +439,9 @@ std::string build_snapshot() {
             first = false;
         }
     }
-    j += "],\"layout\":";
+    j += "],";
+    j += ff7_bm_json();                  // the touch battle menu (battle_menu.cpp)
+    j += "\"layout\":";
     j += ffnx_companion_layout_json();
     j += "}";
     return j;
@@ -450,6 +454,7 @@ extern "C" void ff7_platform_pad_frame(void) __attribute__((weak));   // FF7_IOS
 extern "C" void ff7_companion_frame() {
     if (ff7_platform_pad_frame) ff7_platform_pad_frame();
     ff7_companion_battle_tick();
+    ff7_bm_tick();
     ff7_boosters_frame();
     ff7_achievements_frame();
     int cmd = g_command.exchange(0);

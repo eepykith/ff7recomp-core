@@ -94,6 +94,7 @@ add_library(ffnx STATIC ${FFNX_SOURCES}
   "${FF7_ROOT}/src/ffnx_port/savestate_ffnx.cpp"
   "${FF7_ROOT}/src/ffnx_port/companion.cpp"
   "${FF7_ROOT}/src/ffnx_port/companion_render.cpp"
+  "${FF7_ROOT}/src/ffnx_port/battle_menu.cpp"
   "${FF7_ROOT}/src/ffnx_port/boosters.cpp"
   "${FF7_ROOT}/src/ffnx_port/rumble.cpp"
   "${FF7_ROOT}/src/ffnx_port/achievements.cpp"
