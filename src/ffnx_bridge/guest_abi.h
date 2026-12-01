@@ -370,6 +370,17 @@ inline void run_export(Fn fn, bool stdcall_pop) {
 // structs). A native function address does not fit in 32 bits, so each distinct pointer
 // gets a guest-callable thunk from a fixed pool per signature; the pool slot remembers
 // the native pointer. 256 slots per signature is far more than FFNx uses for any one.
+//
+// The guest sees each one at two VAs: the win32hle sequential one (registration order: the
+// same in every run only for what is made at start-up) and a stable one worked out from the
+// signature and the function's name (src/ffnx_port/shim_ids.cpp), which is the one handed
+// out. Pools are made as the game runs (a battle's callbacks on its first battle), and game
+// memory keeps their VAs: a save state loaded in another run kept the VAs of the run that saved
+// it, so the game called another function, or none (FF8 battle states: no windows, every turn
+// Attack, or a crash). The sequential one stays for states made before.
+uint32_t stable_shim_va(const char *kind, void *fn, recomp_func_t thunk, uint32_t want);
+bool stable_shim_pool(const char *kind, uint32_t (*reg)(void *fn, uint32_t want));
+
 template <typename R, typename... A>
 struct host_pool<R(A...)> {
     static_assert(guest_safe_sig<R(A...)>::value,
@@ -382,9 +393,18 @@ struct host_pool<R(A...)> {
     template <int I> static void thunk() { run_export<R, A...>(fns[I], false); }
     template <int... I>
     static constexpr std::array<recomp_func_t, N> make(std::integer_sequence<int, I...>) { return { &thunk<I>... }; }
-    static uint32_t va_for(fp f) {
+    static const char *kind() { return __PRETTY_FUNCTION__; }   // the signature, the same in every build
+    static uint32_t reg(void *f, uint32_t want) { return place(reinterpret_cast<fp>(f), want); }
+    static inline const bool pooled = stable_shim_pool(kind(), &reg);
+    static uint32_t va_for(fp f) { return place(f, 0); }
+    // f's VA; `want`: a VA a loaded state has it at, made to call it too
+    static uint32_t place(fp f, uint32_t want) {
+        (void)pooled;
         static const std::array<recomp_func_t, N> thunks = make(std::make_integer_sequence<int, N>{});
-        for (int i = 0; i < used; i++) if (fns[i] == f) return vas[i];
+        for (int i = 0; i < used; i++) if (fns[i] == f) {
+            if (want && want != vas[i]) stable_shim_va(kind(), reinterpret_cast<void *>(f), thunks[i], want);
+            return vas[i];
+        }
         if (used == N) fatal("host_pool exhausted for a signature", (uintptr_t)f);
         int i = used++;
         fns[i] = f;
@@ -392,7 +412,9 @@ struct host_pool<R(A...)> {
         std::snprintf(name, 40, "host:%p", reinterpret_cast<void *>(f));
         win32hle_shim one[2] = { { name, thunks[i] }, { nullptr, nullptr } };
         win32hle_register(one);
-        vas[i] = hle_resolve(name);
+        uint32_t seq = hle_resolve(name);
+        uint32_t va = stable_shim_va(kind(), reinterpret_cast<void *>(f), thunks[i], want);
+        vas[i] = va ? va : seq;
         return vas[i];
     }
 };
@@ -419,9 +441,17 @@ struct host_pool_this<R(T, A...)> {
     }
     template <int... I>
     static constexpr std::array<recomp_func_t, N> make(std::integer_sequence<int, I...>) { return { &thunk<I>... }; }
-    static uint32_t va_for(fp f) {
+    static const char *kind() { return __PRETTY_FUNCTION__; }
+    static uint32_t reg(void *f, uint32_t want) { return place(reinterpret_cast<fp>(f), want); }
+    static inline const bool pooled = stable_shim_pool(kind(), &reg);
+    static uint32_t va_for(fp f) { return place(f, 0); }
+    static uint32_t place(fp f, uint32_t want) {   // as host_pool::place
+        (void)pooled;
         static const std::array<recomp_func_t, N> thunks = make(std::make_integer_sequence<int, N>{});
-        for (int i = 0; i < used; i++) if (fns[i] == f) return vas[i];
+        for (int i = 0; i < used; i++) if (fns[i] == f) {
+            if (want && want != vas[i]) stable_shim_va(kind(), reinterpret_cast<void *>(f), thunks[i], want);
+            return vas[i];
+        }
         if (used == N) fatal("host_pool_this exhausted for a signature", (uintptr_t)f);
         int i = used++;
         fns[i] = f;
@@ -429,7 +459,9 @@ struct host_pool_this<R(T, A...)> {
         std::snprintf(name, 40, "host_this:%p", reinterpret_cast<void *>(f));
         win32hle_shim one[2] = { { name, thunks[i] }, { nullptr, nullptr } };
         win32hle_register(one);
-        vas[i] = hle_resolve(name);
+        uint32_t seq = hle_resolve(name);
+        uint32_t va = stable_shim_va(kind(), reinterpret_cast<void *>(f), thunks[i], want);
+        vas[i] = va ? va : seq;
         return vas[i];
     }
 };

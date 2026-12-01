@@ -1,0 +1,75 @@
+--- a/runtime/win32hle/win32hle.h
++++ b/runtime/win32hle/win32hle.h
+@@ -64,6 +64,17 @@
+ /* Synthetic VA for a registered shim, or 0 if unknown. */
+ uint32_t hle_resolve(const char *name);
+ 
++/* A shim at a VA the host picks, in [WIN32HLE_FIXED_LO, WIN32HLE_FIXED_HI). The sequential VAs
++ * above depend on the order shims are registered in; a host that makes shims as the program
++ * runs (and keeps their VAs in guest memory, which a save state brings back in another run)
++ * can give each one the same VA in every run instead. 0 registered (or already this shim),
++ * -1 that VA has another shim, -2 out of range or the table is full. */
++#define WIN32HLE_FIXED_LO 0x7F800000u
++#define WIN32HLE_FIXED_HI 0x80000000u
++int win32hle_register_at(uint32_t va, const char *name, recomp_func_t fn);
++/* The shim at a fixed VA (NULL if none), and its name. */
++recomp_func_t win32hle_fixed_fn(uint32_t va, const char **name);
++
+ /* Like hle_resolve, but registers a self-naming "unimplemented" stub for an
+  * unknown name and returns its VA (used as the resolver for a permissive bind,
+  * so an unresolved import aborts with its name when first called, not at bind). */
+--- a/runtime/win32hle/host_lite.c
++++ b/runtime/win32hle/host_lite.c
+@@ -155,7 +155,39 @@
+         if (!strcmp(g_shim[i].name, name)) return g_shim[i].va;
+     return 0;
+ }
++/* Shims at VAs the host picks (win32hle_register_at): open addressing on the VA. */
++#define MAX_FIXED 4096
++static struct { const char *name; recomp_func_t fn; uint32_t va; } g_fixed[MAX_FIXED];
++static int g_fixed_n;
++static int fixed_slot(uint32_t va) {
++    uint32_t h = ((va >> 2) * 2654435761u) & (MAX_FIXED - 1);
++    for (int i = 0; i < MAX_FIXED; i++) {
++        uint32_t k = (h + (uint32_t)i) & (MAX_FIXED - 1);
++        if (g_fixed[k].va == va || !g_fixed[k].va) return (int)k;
++    }
++    return -1;
++}
++int win32hle_register_at(uint32_t va, const char *name, recomp_func_t fn) {
++    if (va < WIN32HLE_FIXED_LO || va >= WIN32HLE_FIXED_HI || !fn) return -2;
++    int s = fixed_slot(va);
++    if (s < 0) return -2;
++    if (g_fixed[s].va == va) return g_fixed[s].fn == fn ? 0 : -1;
++    if (g_fixed_n >= MAX_FIXED * 3 / 4) return -2;
++    g_fixed[s].va = va; g_fixed[s].name = name; g_fixed[s].fn = fn;
++    g_fixed_n++;
++    return 0;
++}
++recomp_func_t win32hle_fixed_fn(uint32_t va, const char **name) {
++    if (va < WIN32HLE_FIXED_LO || va >= WIN32HLE_FIXED_HI) return NULL;
++    int s = fixed_slot(va);
++    if (s < 0 || g_fixed[s].va != va) return NULL;
++    if (name) *name = g_fixed[s].name;
++    return g_fixed[s].fn;
++}
++
+ const char *hle_name(uint32_t va) {
++    const char *n = NULL;
++    if (win32hle_fixed_fn(va, &n)) return n;
+     for (int i = 0; i < g_shim_n; i++) if (g_shim[i].va == va) return g_shim[i].name;
+     return NULL;
+ }
+@@ -166,6 +198,12 @@
+ 
+ /* An import VA that is one of our synthetic shim VAs resolves to its shim. */
+ recomp_func_t recomp_lookup_import(uint32_t va) {
++    if (va >= WIN32HLE_FIXED_LO && va < WIN32HLE_FIXED_HI) {
++        const char *n = NULL;
++        recomp_func_t f = win32hle_fixed_fn(va, &n);
++        if (f) { g_last_import_va = va; if (win32hle_trace) fprintf(stderr, "[hle] %s\n", n); }
++        return f;
++    }
+     if (va < SHIM_BASE || va >= SHIM_BASE + SHIM_STEP * (uint32_t)g_shim_n) return NULL;
+     uint32_t i = (va - SHIM_BASE) / SHIM_STEP;
+     if (i < (uint32_t)g_shim_n && g_shim[i].va == va) {

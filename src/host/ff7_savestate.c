@@ -117,7 +117,7 @@ static int rec_mem(buf_t *b, uint32_t lo, uint32_t hi) {
 }
 
 /* ---- hooks (the FFNx port's state) ------------------------------------------------------- */
-#define MAX_HOOKS 8
+#define MAX_HOOKS 16
 static const ff7_savestate_hook *g_hooks[MAX_HOOKS];
 static int g_nhooks;
 void ff7_savestate_register(const ff7_savestate_hook *h) { if (g_nhooks < MAX_HOOKS) g_hooks[g_nhooks++] = h; }

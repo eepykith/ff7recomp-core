@@ -30,6 +30,7 @@
 #include "common.h"
 #include "globals.h"
 #include "ff7.h"
+#include "log.h"
 
 extern char *kernel2_sections[20];
 extern uint32_t kernel2_section_counter;
@@ -108,7 +109,10 @@ bool list_block(int st, uint32_t *block) {
 // ---- steering ---------------------------------------------------------------------------
 constexpr unsigned short PAD_UP = 0x0001, PAD_DOWN = 0x0002, PAD_LEFT = 0x0004, PAD_RIGHT = 0x0008;
 constexpr unsigned short PAD_OK = 0x2000, PAD_CANCEL = 0x1000;
-constexpr int k_hold = 4, k_gap = 7, k_max_steps = 60;   // as companion_render.cpp's tested steering
+constexpr int k_hold = 4, k_gap = 7, k_max_steps = 90;   // 90 steps of 11 frames: ~16 s at most
+// The game ignores presses while an attack plays, so the last press (OK or Cancel) is checked:
+// if the window hasn't changed k_settle frames later it is pressed again, for about 4 seconds.
+constexpr int k_settle = 20, k_final_tries = 12;
 
 enum Goal { G_NONE, G_CMD, G_CHANGE, G_DEFEND, G_LIST, G_TARGET, G_BACK };
 struct Steer {
@@ -117,11 +121,16 @@ struct Steer {
     int state = 0;             // the window the goal is in (G_LIST)
     int phase = 0, timer = 0, steps = 0;
     bool final_press = false;
-    int target_side_tries = 0, target_last = -1, target_loop = 0, same = 0, turns = 0;
+    int slot0 = -1;            // whose turn the tap was for; another's turn ends it
+    int fin_st = 0, fin_slot = 0, fin_tries = 0;
+    int target_last = -1, target_prev = -1, target_loop = 0, same = 0, turns = 0;
     unsigned short dir = 0;
 } g;
 
-void press(unsigned short b, bool fin) { ff7_platform_pad_inject(b); g.phase = 1; g.timer = k_hold; g.final_press = fin; }
+void press(unsigned short b, bool fin) {
+    ff7_platform_pad_inject(b); g.phase = 1; g.timer = k_hold; g.final_press = fin;
+    if (fin) { g.fin_st = rd<int16_t>(k_state); g.fin_slot = rd<uint8_t>(k_slot); }
+}
 
 }  // namespace
 
@@ -227,11 +236,19 @@ extern "C" void ff7_bm_tick() {
     if (s.phase == 1) {                       // holding a button
         if (--s.timer > 0) return;
         ff7_platform_pad_inject(0);
-        if (s.final_press) { s.goal = G_NONE; return; }
+        if (s.final_press) { s.phase = 3; s.timer = k_settle; return; }
         s.phase = 2; s.timer = k_gap;
         return;
     }
     if (s.phase == 2 && --s.timer > 0) return;
+    if (s.phase == 3) {                       // after the last press: did the game take it?
+        if (--s.timer > 0) return;
+        if (rd<int16_t>(k_state) != s.fin_st || rd<uint8_t>(k_slot) != s.fin_slot || ++s.fin_tries > k_final_tries) {
+            s.goal = G_NONE;
+            return;
+        }
+        ffnx_info("battle menu: the game ignored the press (an attack playing?), pressing again (%d)\n", s.fin_tries);
+    }
     s.phase = 0;
     struct game_mode *m = getmode_cached();
     if (!m || m->driver_mode != MODE_BATTLE || ++s.steps > k_max_steps) { s.goal = G_NONE; return; }
@@ -239,8 +256,13 @@ extern "C" void ff7_bm_tick() {
     const int slot = rd<uint8_t>(k_slot);
     if (s.goal == G_BACK) { press(PAD_CANCEL, true); return; }
     if (st < 0 || slot >= 3) { s.goal = G_NONE; return; }
+    if (s.slot0 < 0) s.slot0 = slot;
+    else if (slot != s.slot0) { s.goal = G_NONE; return; }   // someone else's turn now
     switch (s.goal) {
     case G_CMD: {
+        // the cursor on Change row (left of the commands) or Defend (right of them): back in first
+        if (st == 2) { press(PAD_RIGHT, false); return; }
+        if (st == 3) { press(PAD_LEFT, false); return; }
         if (st != 1) { s.goal = G_NONE; return; }
         const Cursor c = cursor(slot, 0);
         if ((int)c.col < s.a) { press(PAD_RIGHT, false); return; }
@@ -273,29 +295,40 @@ extern "C" void ff7_bm_tick() {
         return;
     }
     case G_TARGET: {
-        // The hand moves by where the actors stand (Up/Down within a side, stopping at the ends;
-        // Right to the other side), and the game ignores presses while an attack plays. So every
-        // step is measured: a press that changed nothing is tried once more, then the other way.
+        // Which way the hand goes depends on where everyone stands: normally Up/Down within a side
+        // (stopping at the ends) and Right to the other side, but a back attack mirrors that (Right
+        // then moves between the party). The game also ignores presses while an attack plays. So
+        // nothing is assumed: a direction is kept while it moves the hand; when it does nothing
+        // twice, or only sends the hand back where it was, the next direction is tried
+        // (Down, Up, Right, Left), for up to ~60 presses (about 11 s).
         if (st != 0) { s.goal = G_NONE; return; }
         const int cur = rd<uint8_t>(k_tgt_actor);
         if (cur == s.a) { press(PAD_OK, true); return; }
-        const bool want_party = s.a < 4, on_party = cur < 4;
-        if (want_party != on_party) {
-            if (++s.target_side_tries > 6) { s.goal = G_NONE; return; }
-            s.target_last = -1;
-            press(PAD_RIGHT, false);
-            return;
+        if (s.dir == 0) {
+            const bool want_party = s.a < 4, on_party = cur < 4;
+            s.dir = want_party != on_party ? PAD_RIGHT : s.a > cur ? PAD_DOWN : PAD_UP;
         }
-        if (s.dir == 0) s.dir = s.a > cur ? PAD_DOWN : PAD_UP;
-        if (cur == s.target_last) {                    // the last press did nothing
-            if (++s.same > 1) {                        // twice: the end of the line, turn round
-                s.same = 0;
-                s.dir = s.dir == PAD_DOWN ? PAD_UP : PAD_DOWN;
-                if (++s.turns > 3) { s.goal = G_NONE; return; }
-            }
-        } else s.same = 0;
-        s.target_last = cur;
-        if (++s.target_loop > 24) { s.goal = G_NONE; return; }
+        bool turn = false;
+        const bool arrived = s.target_last >= 0 && (s.target_last < 4) != (s.a < 4) && (cur < 4) == (s.a < 4);
+        if (arrived) {                                 // just reached the wanted side: along it
+            s.dir = s.a > cur ? PAD_DOWN : PAD_UP;
+            s.same = 0;
+        } else if (cur == s.target_last) {                    // the last press did nothing
+            if (++s.same > 1) turn = true;             // twice: the end of the line (or blocked)
+        } else {
+            s.same = 0;
+            if (cur == s.target_prev) turn = true;     // back where it was: this way only bounces
+        }
+        if (turn) {
+            static const unsigned short order[4] = { PAD_DOWN, PAD_UP, PAD_RIGHT, PAD_LEFT };
+            int k = 0;
+            while (k < 4 && order[k] != s.dir) k++;
+            s.dir = order[(k + 1) % 4];
+            s.same = 0;
+            if (++s.turns > 16) { s.goal = G_NONE; return; }
+        }
+        if (cur != s.target_last) { s.target_prev = s.target_last; s.target_last = cur; }
+        if (++s.target_loop > 60) { s.goal = G_NONE; return; }
         press(s.dir, false);
         return;
     }

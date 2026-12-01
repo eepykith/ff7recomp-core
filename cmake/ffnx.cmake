@@ -92,6 +92,7 @@ add_library(ffnx STATIC ${FFNX_SOURCES}
   "${FF7_ROOT}/src/ffnx_port/patch_recomp.cpp"
   "${FF7_ROOT}/src/ffnx_port/quickboot.cpp"
   "${FF7_ROOT}/src/ffnx_port/savestate_ffnx.cpp"
+  "${FF7_ROOT}/src/ffnx_port/shim_ids.cpp"
   "${FF7_ROOT}/src/ffnx_port/companion.cpp"
   "${FF7_ROOT}/src/ffnx_port/companion_render.cpp"
   "${FF7_ROOT}/src/ffnx_port/battle_menu.cpp"
