@@ -1,0 +1,786 @@
+diff --git a/misc/FFNx.common.sh b/misc/FFNx.common.sh
+index d5afcd5e..3a204fa6 100644
+--- a/misc/FFNx.common.sh
++++ b/misc/FFNx.common.sh
+@@ -81,6 +81,38 @@ vec3 ApplyKawaiColorOffset(vec3 color, vec4 offset)
+ 	return color;
+ }
+ 
++vec3 ExpandPSXFieldColor(vec3 color5)
++{
++	return toLinear((color5 * 8.0 + floor(color5 / 4.0)) / 255.0);
++}
++
++vec3 NormalizePSXFieldNormal(vec3 normal)
++{
++	float magnitude = length(normal);
++	return magnitude > 0.0 ? normal / magnitude : vec3_splat(0.0);
++}
++
++vec3 ApplyPSXFieldLighting(vec3 color, vec3 normal, vec3 ambient,
++	vec3 color1, vec3 color2, vec3 color3, vec3 direction1, vec3 direction2, vec3 direction3)
++{
++	vec3 intensity = vec3(dot(normal, direction1), dot(normal, direction2), dot(normal, direction3));
++	intensity = clamp(floor(intensity * 4096.0), vec3_splat(0.0), vec3_splat(32767.0)) / 4096.0;
++	vec3 illumination = ambient + color1 * intensity.x + color2 * intensity.y + color3 * intensity.z;
++	illumination = clamp(floor(illumination * 4096.0), vec3_splat(0.0), vec3_splat(32767.0));
++	return saturate(floor(color * 255.0 * illumination / 4096.0) / 255.0);
++}
++
++vec3 ApplyPSXFieldModulation(vec3 packetColor, vec3 textureColor, bool externalTexture)
++{
++	// Replacement artwork retains its precision; vanilla texels use the PSX's 5-bit product.
++	// (FF7Recomp backport of FFNx 4ff9444: the 5-bit product of ApplyPSXWorldModulation, no dither.)
++	if (externalTexture) return toLinear(saturate(toGamma(textureColor) * packetColor * (255.0 / 128.0)));
++	vec3 texture5 = floor(floor(toGamma(textureColor) * 255.0 + 0.5) / 8.0);
++	vec3 lighting8 = floor(saturate(packetColor) * 255.0 + 0.0001);
++	vec3 color5 = clamp(floor(texture5 * lighting8 / 128.0), vec3_splat(0.0), vec3_splat(31.0));
++	return ExpandPSXFieldColor(color5);
++}
++
+ // Fog ---------------------------------------------
+ vec3 ApplyWorldFog(vec3 color, vec3 viewPosition)
+ {
+diff --git a/misc/FFNx.frag b/misc/FFNx.frag
+index 1c75d99e..370207e2 100644
+--- a/misc/FFNx.frag
++++ b/misc/FFNx.frag
+@@ -23,7 +23,7 @@
+ // This shader is always used for 2D elements.
+ // This shader is used for 3D elements when advanced lighting is disabled.
+ 
+-$input v_color0, v_texcoord0, v_position0, v_normal0
++$input v_color0, v_texcoord0, v_position0, v_normal0, v_normal1
+ 
+ #include <bgfx/bgfx_shader.sh>
+ #include "FFNx.common.sh"
+@@ -82,6 +82,8 @@ uniform vec4 kawaiColorOffset;
+ #define isTimeFilterEnabled TimeData.x > 0.0 && TimeData.y > 0.0
+ 
+ #define gameLightingMode gameLightingFlags.x
++#define isPSXFieldFacial gameLightingFlags.y > 0.0
++#define useGameLighting gameLightingFlags.z > 0.0
+ #define GAME_LIGHTING_PER_PIXEL 2
+ 
+ #define isFogEnabled WMFlags.y > 0.0
+@@ -90,7 +92,18 @@ void main()
+ {
+     // v_color0 is used for solid 2D colors (e.g., textbox backgrounds), solid-color polygon faces (e.g., all original FF7 models), and colorizing textures
+     vec4 color = v_color0;
+-    color.rgb = toLinear(color.rgb);
++    vec3 facialColor = color.rgb;
++    if (isPSXFieldFacial)
++    {
++        if (useGameLighting && gameLightingMode == GAME_LIGHTING_PER_PIXEL)
++            facialColor = ApplyPSXFieldLighting(facialColor, NormalizePSXFieldNormal(v_normal1), gameGlobalLightColor.rgb,
++                gameLightColor1.rgb, gameLightColor2.rgb, gameLightColor3.rgb,
++                gameLightDir1.xyz, gameLightDir2.xyz, gameLightDir3.xyz);
++        facialColor = ApplyKawaiColorOffset(facialColor, kawaiColorOffset);
++        facialColor = floor(saturate(facialColor * gameScriptedLightColor.rgb) * 255.0 + vec3_splat(0.0001)) / 255.0;
++        color.rgb = toLinear(facialColor);
++    }
++    else color.rgb = toLinear(color.rgb);
+ 
+     if (isTexture)
+     {
+@@ -153,6 +166,7 @@ void main()
+             // The original framebuffer modulation operates on encoded RGB.
+             color.rgb = toLinear(v_color0.rgb * texture_color.rgb);
+         }
++        else if (isPSXFieldFacial) color.rgb = ApplyPSXFieldModulation(facialColor, texture_color.rgb, FSTexFlags.w > 0.0);
+         else color.rgb *= texture_color.rgb;
+ 
+         // multiply by v_color0
+@@ -169,7 +183,7 @@ void main()
+     color.rgb = toGamma(color.rgb);
+ 
+     // In this default shader, lighting is applied in gamma space so that it does better match the original lighting
+-    if (gameLightingMode == GAME_LIGHTING_PER_PIXEL)
++    if (!(isPSXFieldFacial) && gameLightingMode == GAME_LIGHTING_PER_PIXEL)
+     {
+         vec3 normal = normalize(v_normal0);
+         vec3 worldNormal = mul(invViewMatrix, vec4(normal, 0)).xyz;
+@@ -183,7 +197,7 @@ void main()
+         color.rgb *= gameGlobalLightColor.w * lightAmbient;
+     }
+     
+-    if (!(isTLVertex) && kawaiColorOffset.w > 0.0)
++    if (!(isTLVertex) && !(isPSXFieldFacial) && kawaiColorOffset.w > 0.0)
+         color.rgb = ApplyKawaiColorOffset(color.rgb, kawaiColorOffset);
+ 
+     gl_FragColor = color;
+diff --git a/misc/FFNx.lighting.frag b/misc/FFNx.lighting.frag
+index a339e902..68407e5c 100644
+--- a/misc/FFNx.lighting.frag
++++ b/misc/FFNx.lighting.frag
+@@ -16,7 +16,7 @@
+ // This shader is never used for 2D elements.
+ // This shader is used for 3D elements when advanced lighting is enabled.
+ 
+-$input v_color0, v_texcoord0, v_position0, v_shadow0, v_normal0
++$input v_color0, v_texcoord0, v_position0, v_shadow0, v_normal0, v_normal1
+ 
+ #include <bgfx/bgfx_shader.sh>
+ #include "FFNx.lighting.sh"
+@@ -99,6 +99,8 @@ uniform vec4 kawaiColorOffset;
+ #define isIblTextureLoaded FSTexFlags.z > 0.0
+ 
+ #define gameLightingMode gameLightingFlags.x
++#define isPSXFieldFacial gameLightingFlags.y > 0.0
++#define useGameLighting gameLightingFlags.z > 0.0
+ #define GAME_LIGHTING_PER_PIXEL 2
+ 
+ void main()
+@@ -106,6 +108,17 @@ void main()
+     // v_color0 is used for solid-color polygon faces (e.g., all original FF7 models) and colorizing textures
+     // (Not used for solid-color 2D elements b/c this shader isn't used for 2D elements.)
+     vec4 color = v_color0; //previously linearized in vertex shader
++    vec3 facialColor = color.rgb;
++    if (isPSXFieldFacial)
++    {
++        if (useGameLighting && gameLightingMode == GAME_LIGHTING_PER_PIXEL)
++            facialColor = ApplyPSXFieldLighting(facialColor, NormalizePSXFieldNormal(v_normal1), gameGlobalLightColor.rgb,
++                gameLightColor1.rgb, gameLightColor2.rgb, gameLightColor3.rgb,
++                gameLightDir1.xyz, gameLightDir2.xyz, gameLightDir3.xyz);
++        facialColor = ApplyKawaiColorOffset(facialColor, kawaiColorOffset);
++        facialColor = floor(saturate(facialColor * gameScriptedLightColor.rgb) * 255.0 + vec3_splat(0.0001)) / 255.0;
++        color.rgb = toLinear(facialColor);
++    }
+     vec4 color_nml = vec4(0.0, 0.0, 0.0, 0.0);
+     vec4 color_pbr = vec4(0.0, 0.0, 0.0, 0.0);
+ 
+@@ -171,6 +184,7 @@ void main()
+ 
+             color.rgb = toLinear(toGamma(v_color0.rgb) * texture_color.rgb);
+         }
++        else if (isPSXFieldFacial) color.rgb = ApplyPSXFieldModulation(facialColor, texture_color.rgb, FSTexFlags.w > 0.0);
+         else color.rgb *= texture_color.rgb;
+ 
+         // multiply by v_color0
+@@ -286,7 +300,7 @@ void main()
+         if (isFogEnabled && debugOutput == DEBUG_OUTPUT_DISABLED ) gl_FragColor.rgb = ApplyWorldFog(gl_FragColor.rgb, v_position0.xyz);
+     }
+ 
+-    if(!(isTLVertex) && gameLightingMode == GAME_LIGHTING_PER_PIXEL && debugOutput == DEBUG_OUTPUT_DISABLED)
++    if(!(isTLVertex) && !(isPSXFieldFacial) && gameLightingMode == GAME_LIGHTING_PER_PIXEL && debugOutput == DEBUG_OUTPUT_DISABLED)
+     {
+         vec3 worldNormal = mul(invViewMatrix, vec4(normal, 0)).xyz;
+         float dotLight1 = saturate(dot(worldNormal, gameLightDir1.xyz));
+@@ -304,7 +318,7 @@ void main()
+ 
+     // return to sRGB gamma space so we can do alpha blending the same way FF7/8 did.
+     gl_FragColor.rgb = toGamma(gl_FragColor.rgb);
+-    if (!(isTLVertex) && debugOutput == DEBUG_OUTPUT_DISABLED && kawaiColorOffset.w > 0.0)
++    if (!(isTLVertex) && !(isPSXFieldFacial) && debugOutput == DEBUG_OUTPUT_DISABLED && kawaiColorOffset.w > 0.0)
+         gl_FragColor.rgb = ApplyKawaiColorOffset(gl_FragColor.rgb, kawaiColorOffset);
+ 
+ }
+diff --git a/misc/FFNx.lighting.vert b/misc/FFNx.lighting.vert
+index 563905e2..f8b9d8cb 100644
+--- a/misc/FFNx.lighting.vert
++++ b/misc/FFNx.lighting.vert
+@@ -17,7 +17,7 @@
+ // This shader is used for 3D elements when advanced lighting is enabled.
+ 
+ $input a_position, a_color0, a_texcoord0, a_normal, a_indices, a_weight
+-$output v_color0, v_texcoord0, v_position0, v_shadow0, v_normal0
++$output v_color0, v_texcoord0, v_position0, v_shadow0, v_normal0, v_normal1
+ 
+ #include <bgfx/bgfx_shader.sh>
+ #include "FFNx.common.sh"
+@@ -60,6 +60,8 @@ uniform mat4 boneMatrices[MAX_BONE_MATRICES];
+ #define isHide2dEnabled lightingDebugData.x > 0.0
+ 
+ #define gameLightingMode gameLightingFlags.x
++#define isPSXFieldFacial gameLightingFlags.y > 0.0
++#define useGameLighting gameLightingFlags.z > 0.0
+ #define GAME_LIGHTING_PER_VERTEX 1
+ 
+ void main()
+@@ -69,7 +71,8 @@ void main()
+     vec4 color = a_color0;
+     vec2 coords = a_texcoord0;
+ 
+-    color.rgb = toLinear(color.bgr);
++    color.rgb = color.bgr;
++    if (!(isPSXFieldFacial)) color.rgb = toLinear(color.rgb);
+ 
+     if (isTLVertex)
+     {
+@@ -107,9 +110,17 @@ void main()
+ 
+         v_shadow0 = mul(lightViewProjTexMatrix, v_position0);
+         v_normal0 = mul(normalMatrix, vec4(nrm, 0.0)).xyz;
++        v_normal1 = nrm;
+         pos = mul(mul(d3dViewport, d3dProjection), vec4(pos.xyz, 1.0));
+ 
+-        if (gameLightingMode == GAME_LIGHTING_PER_VERTEX)
++        if (isPSXFieldFacial && useGameLighting && gameLightingMode == GAME_LIGHTING_PER_VERTEX)
++        {
++            vec3 normal = sign(nrm) * floor(abs(nrm) * 4096.0 + vec3_splat(0.5)) / 4096.0;
++            color.rgb = ApplyPSXFieldLighting(color.rgb, normal, gameGlobalLightColor.rgb,
++                gameLightColor1.rgb, gameLightColor2.rgb, gameLightColor3.rgb,
++                gameLightDir1.xyz, gameLightDir2.xyz, gameLightDir3.xyz);
++        }
++        else if (!(isPSXFieldFacial) && gameLightingMode == GAME_LIGHTING_PER_VERTEX)
+         {
+             vec3 worldNormal = mul(invViewMatrix, vec4(v_normal0, 0)).xyz;
+             float dotLight1 = saturate(dot(worldNormal, gameLightDir1.xyz));
+diff --git a/misc/FFNx.varying.flat.def.sc b/misc/FFNx.varying.flat.def.sc
+index 0f94c102..ca1f03fc 100644
+--- a/misc/FFNx.varying.flat.def.sc
++++ b/misc/FFNx.varying.flat.def.sc
+@@ -3,6 +3,7 @@ centroid vec2 v_texcoord0 : TEXCOORD0 = vec2(0.0, 0.0);
+ vec4 v_position0 : TEXCOORD4 = vec4(0.0, 0.0, 0.0, 0.0);
+ vec4 v_shadow0 : TEXCOORD5 = vec4(0.0, 0.0, 0.0, 0.0);
+ vec3 v_normal0 : NORMAL = vec3(0.0, 0.0, 0.0);
++vec3 v_normal1 : TEXCOORD6 = vec3(0.0, 0.0, 0.0);
+ 
+ vec4 a_position  : POSITION;
+ vec4 a_color0    : COLOR0;
+diff --git a/misc/FFNx.varying.smooth.def.sc b/misc/FFNx.varying.smooth.def.sc
+index b63de67d..65beb908 100644
+--- a/misc/FFNx.varying.smooth.def.sc
++++ b/misc/FFNx.varying.smooth.def.sc
+@@ -3,6 +3,7 @@ centroid vec2 v_texcoord0 : TEXCOORD0 = vec2(0.0, 0.0);
+ vec4 v_position0 : TEXCOORD4 = vec4(0.0, 0.0, 0.0, 0.0);
+ vec4 v_shadow0 : TEXCOORD5 = vec4(0.0, 0.0, 0.0, 0.0);
+ vec3 v_normal0 : NORMAL = vec3(0.0, 0.0, 0.0);
++vec3 v_normal1 : TEXCOORD6 = vec3(0.0, 0.0, 0.0);
+ 
+ vec4 a_position  : POSITION;
+ vec4 a_color0    : COLOR0;
+diff --git a/misc/FFNx.vert b/misc/FFNx.vert
+index 0de2d6aa..00881bcb 100644
+--- a/misc/FFNx.vert
++++ b/misc/FFNx.vert
+@@ -23,7 +23,7 @@
+ // This shader is used for 3D elements when advanced lighting is disabled.
+ 
+ $input a_position, a_color0, a_texcoord0, a_normal, a_indices, a_weight
+-$output v_color0, v_texcoord0, v_position0, v_normal0
++$output v_color0, v_texcoord0, v_position0, v_normal0, v_normal1
+ 
+ #include <bgfx/bgfx_shader.sh>
+ #include "FFNx.common.sh"
+@@ -60,6 +60,8 @@ uniform vec4 WMFlags;
+ #define sphericaWorldRadiusScale  WMFlags.x
+ 
+ #define gameLightingMode gameLightingFlags.x
++#define isPSXFieldFacial gameLightingFlags.y > 0.0
++#define useGameLighting gameLightingFlags.z > 0.0
+ #define GAME_LIGHTING_PER_VERTEX 1
+ 
+ void main()
+@@ -106,9 +108,17 @@ void main()
+ 
+         pos = mul(mul(d3dViewport, d3dProjection), vec4(pos.xyz, 1.0));
+         v_normal0 = mul(normalMatrix, vec4(nrm, 0.0)).xyz;
++        v_normal1 = nrm;
+ 
+         // In this default shader, lighting is applied in gamma space so that it does better match the original lighting
+-        if (gameLightingMode == GAME_LIGHTING_PER_VERTEX)
++        if (isPSXFieldFacial && useGameLighting && gameLightingMode == GAME_LIGHTING_PER_VERTEX)
++        {
++            vec3 normal = sign(nrm) * floor(abs(nrm) * 4096.0 + vec3_splat(0.5)) / 4096.0;
++            color.rgb = ApplyPSXFieldLighting(color.rgb, normal, gameGlobalLightColor.rgb,
++                gameLightColor1.rgb, gameLightColor2.rgb, gameLightColor3.rgb,
++                gameLightDir1.xyz, gameLightDir2.xyz, gameLightDir3.xyz);
++        }
++        else if (!(isPSXFieldFacial) && gameLightingMode == GAME_LIGHTING_PER_VERTEX)
+         {
+             vec3 worldNormal = mul(invViewMatrix, vec4(v_normal0, 0)).xyz;
+             float dotLight1 = saturate(dot(worldNormal, gameLightDir1.xyz));
+diff --git a/src/ff7.h b/src/ff7.h
+index dd20f9b4..51086321 100644
+--- a/src/ff7.h
++++ b/src/ff7.h
+@@ -2350,7 +2350,7 @@ struct field_animation_data
+ 	WORD field_174;
+ 	WORD field_176;
+ 	ff7_hrc_polygon_data *anim_frame_object;
+-	uint32_t *field_17C;
++	anim_header **animations;
+ 	p_hundred* custom_left_eye_tex;
+   p_hundred* static_left_eye_tex;
+   p_hundred* custom_right_eye_tex;
+diff --git a/src/ff7/defs.h b/src/ff7/defs.h
+index d8512985..b791641e 100644
+--- a/src/ff7/defs.h
++++ b/src/ff7/defs.h
+@@ -24,6 +24,7 @@
+ #include "ff7.h"
+ #include <windows.h>
+ #include <stdint.h>
++#include <vector>
+ 
+ // kernel
+ void kernel2_reset_counters();
+@@ -99,6 +100,7 @@ void draw_single_triangle(struct nvertex *vertices);
+ void sub_6B2720(struct indexed_primitive *ip);
+ void draw_3d_model(uint32_t current_frame, struct anim_header *anim_header, struct struc_110 *struc_110, struct hrc_data *hrc_data, struct ff7_game_obj *game_object);
+ void draw_3d_model_smooth_skinning(uint32_t current_frame, struct anim_header *anim_header, struct struc_110 *struc_110, struct hrc_data *hrc_data, struct ff7_game_obj *game_object);
++bool get_model_initial_pose(hrc_data* model, anim_header* animation, std::vector<matrix>& pose);
+ int battle_sub_684CC6(hrc_data *a1, ff7_game_obj *game_object);
+ void fill_light_data(struct light_data* pOutLightData, struct ff7_polygon_set *polygon_set);
+ void ff7_get_field_view_matrix(struct matrix *outViewMatrix);
+diff --git a/src/ff7/field/kawai_eyetx.cpp b/src/ff7/field/kawai_eyetx.cpp
+index 1daf0a65..f5f1fc20 100644
+--- a/src/ff7/field/kawai_eyetx.cpp
++++ b/src/ff7/field/kawai_eyetx.cpp
+@@ -24,6 +24,8 @@
+ #include "../../globals.h"
+ #include "../../utils.h"
+ #include "../../log.h"
++#include "../../gl.h"
++#include "../defs.h"
+ 
+ #include "kawai_eyetx.h"
+ #include "kawai.h"
+@@ -58,11 +60,6 @@ namespace ff7::field
+         }
+     }
+ 
+-    void ff7_field_reset_blink_frames()
+-    {
+-        blink_frames.fill(BLINKING_FRAMES);
+-    }
+-
+     void ff7_field_set_mouth_index(byte model_id, byte mouth_index)
+     {
+         if (model_id >= FF7_MAX_NUM_MODEL_ENTITIES)
+@@ -84,6 +81,15 @@ namespace ff7::field
+ 
+         struct facial_texture_cache
+         {
++            struct lighting_data
++            {
++                const indexed_primitive* primitive = nullptr;
++                std::vector<vector3<float>> normals;
++                std::vector<uint32_t> colors;
++                std::vector<uint32_t> baked_colors;
++                light_data light{};
++            };
++
+             bool initialized = false;
+             bool valid = false;
+             bool has_eyes = false;
+@@ -96,6 +102,10 @@ namespace ff7::field
+             p_hundred *native_right_eye = nullptr;
+             const polygon_data *facial_polygon = nullptr;
+             std::array<const indexed_primitive *, 3> facial_primitives{};
++            ff7_polygon_set* facial_set = nullptr;
++            field_animation_data* facial_animation = nullptr;
++            uint32_t facial_bone = 0;
++            std::array<lighting_data, 3> lighting{};
+             std::string directory;
+             std::string model_filename;
+             std::string model_name;
+@@ -119,6 +129,107 @@ namespace ff7::field
+         std::string facial_direct_path;
+         std::string facial_directory;
+ 
++        bool prepare_facial_lighting(facial_texture_cache& cache, size_t slot, indexed_primitive* primitive, int model_id)
++        {
++            auto& data = cache.lighting[slot];
++            if (data.primitive == primitive) return true;
++            auto* animation = cache.facial_animation;
++            auto* polygon = cache.facial_set->polygon_data;
++            if (!animation || !animation->animations || !animation->animations[0] ||
++                !animation->anim_frame_object || !*ff7_externals.field_models_data ||
++                !polygon->vertexcolordata || !polygon->groupdata)
++            {
++                ffnx_error("Facial lighting: missing initial animation or material colors for model %d\n", model_id);
++                return false;
++            }
++            std::vector<matrix> pose;
++            if (!get_model_initial_pose(animation->anim_frame_object->hrc_data, animation->animations[0], pose))
++                return false;
++            if (cache.facial_bone >= pose.size())
++            {
++                ffnx_error("Facial lighting: invalid head bone for model %d\n", model_id);
++                return false;
++            }
++            uint32_t group = 0;
++            while (group < cache.facial_set->numgroups && cache.facial_set->indexed_primitives[group] != primitive) ++group;
++            if (group == cache.facial_set->numgroups ||
++                static_cast<uint64_t>(polygon->groupdata[group].offvert) + primitive->vertexcount > polygon->numvertcolors)
++            {
++                ffnx_error("Facial lighting: invalid vertex color group for model %d\n", model_id);
++                return false;
++            }
++            const auto offset = polygon->groupdata[group].offvert;
++            data = {};
++            data.normals.resize(primitive->vertexcount);
++            if (!polygon->normaldata)
++                gl_calculate_normals(&data.normals, primitive, polygon, nullptr);
++            else
++                for (uint32_t i = 0; i < primitive->vertexcount; ++i)
++                {
++                    if (polygon->has_normindextable && (!polygon->normindextabledata || offset + i >= polygon->numverts))
++                    {
++                        ffnx_error("Facial lighting: missing normal indices for model %d\n", model_id);
++                        return false;
++                    }
++                    const auto index = polygon->has_normindextable ? polygon->normindextabledata[offset + i] : offset + i;
++                    if (index >= polygon->numnormals)
++                    {
++                        ffnx_error("Facial lighting: invalid normal index for model %d\n", model_id);
++                        return false;
++                    }
++                    data.normals[i] = polygon->normaldata[index];
++                }
++
++            const auto& object = reinterpret_cast<const field_object*>(*ff7_externals.field_models_data)[model_id];
++            kawai::Effect lighting;
++            lighting.color = {float(object.r_ambient), float(object.g_ambient), float(object.b_ambient)};
++            lighting.light_colors = {{{float(object.r_light1), float(object.g_light1), float(object.b_light1)},
++                {float(object.r_light2), float(object.g_light2), float(object.b_light2)},
++                {float(object.r_light3), float(object.g_light3), float(object.b_light3)}}};
++            lighting.light_directions = {{{object.x_light1 / 4096.0f, object.y_light1 / 4096.0f, object.z_light1 / 4096.0f},
++                {object.x_light2 / 4096.0f, object.y_light2 / 4096.0f, object.z_light2 / 4096.0f},
++                {object.x_light3 / 4096.0f, object.y_light3 / 4096.0f, object.z_light3 / 4096.0f}}};
++            const auto& head = pose[cache.facial_bone];
++            kawai::gte::Affine rotation;
++            for (size_t column = 0; column < 3; ++column)
++            {
++                // Raw field lights and the initial pose already use the PSX model axes.
++                const kawai::Vector posed = {head.m[column][0], head.m[column][1], head.m[column][2]};
++                const auto fixed = kawai::fixed_normal(kawai::normalize(posed));
++                for (size_t row = 0; row < 3; ++row) rotation.rotation[row][column] = fixed[row];
++            }
++            const auto directions = kawai::gte::compose({kawai::light_directions(lighting), {}}, rotation).rotation;
++            data.light.global_light_color = {object.b_ambient / 256.0f, object.g_ambient / 256.0f,
++                object.r_ambient / 256.0f, 1};
++            const std::array light_colors = {&data.light.light_color_1, &data.light.light_color_2, &data.light.light_color_3};
++            const std::array light_directions = {&data.light.light_dir_1, &data.light.light_dir_2, &data.light.light_dir_3};
++            for (size_t i = 0; i < 3; ++i)
++            {
++                light_colors[i]->r = lighting.light_colors[i][0] / 256.0f;
++                light_colors[i]->g = lighting.light_colors[i][1] / 256.0f;
++                light_colors[i]->b = lighting.light_colors[i][2] / 256.0f;
++                // Renderer::setGameLightData negates the PC light directions.
++                *light_directions[i] = {-directions[i][0] / 4096.0f, -directions[i][1] / 4096.0f, -directions[i][2] / 4096.0f};
++            }
++            data.light.scripted_light_color = {1, 1, 1, 1};
++            for (uint32_t i = 0; i < primitive->vertexcount; ++i)
++            {
++                const auto source = polygon->vertexcolordata[offset + i];
++                const auto& normal = data.normals[i];
++                if (!std::isfinite(normal.x) || !std::isfinite(normal.y) || !std::isfinite(normal.z) ||
++                    std::abs(normal.x) > 524000 || std::abs(normal.y) > 524000 || std::abs(normal.z) > 524000)
++                {
++                    ffnx_error("Facial lighting: invalid vertex normal for model %d\n", model_id);
++                    return false;
++                }
++                data.colors.push_back(source);
++                data.baked_colors.push_back(kawai::light_color(source, lighting,
++                    kawai::fixed_normal({normal.x, normal.y, normal.z}), directions));
++            }
++            data.primitive = primitive;
++            return true;
++        }
++
+         void clear_facial_textures(int model_id)
+         {
+             auto &custom = ff7_model_data[model_id];
+@@ -300,6 +411,12 @@ namespace ff7::field
+         }
+     }
+ 
++    void ff7_field_reset_blink_frames()
++    {
++        blink_frames.fill(BLINKING_FRAMES);
++        for (auto& cache : facial_textures) cache.lighting = {};
++    }
++
+     void ff7_handle_KAWAI_reset()
+     {
+         static WORD last_field_id = 0;
+@@ -324,13 +441,43 @@ namespace ff7::field
+         }
+     }
+ 
+-    bool ff7_field_is_facial_primitive(const polygon_data *polygon, const indexed_primitive *primitive)
++    bool draw_field_facial_primitive(polygon_data* polygon, indexed_primitive* primitive, uint32_t clip)
+     {
+         if (getmode_cached()->driver_mode != MODE_FIELD || !polygon || !primitive) return false;
+-        for (const auto &cache : facial_textures)
++        for (size_t model_id = 0; model_id < facial_textures.size(); ++model_id)
++        {
++            auto& cache = facial_textures[model_id];
+             if (cache.facial_polygon == polygon)
+-                for (const auto *facial_primitive : cache.facial_primitives)
+-                    if (facial_primitive == primitive) return true;
++                for (size_t slot = 0; slot < cache.facial_primitives.size(); ++slot)
++                {
++                    if (cache.facial_primitives[slot] != primitive) continue;
++                    if (!prepare_facial_lighting(cache, slot, primitive, static_cast<int>(model_id))) return true;
++                    auto& lighting = cache.lighting[slot];
++                    current_state.psx_field_facial = true;
++                    current_state.psx_field_facial_filter = {1, 1, 1};
++                    const auto* light = cache.facial_set->light;
++                    if (light && (light->flags & 4))
++                        current_state.psx_field_facial_filter = {light->color.r / 255.0f,
++                            light->color.g / 255.0f, light->color.b / 255.0f};
++                    const auto kind = current_state.kawai_effect.kind;
++                    const bool gpu_lighting = game_lighting != GAME_LIGHTING_ORIGINAL &&
++                        (kind == kawai::Kind::none || kind == kawai::Kind::color_offset);
++                    std::vector<nvertex> vertices(primitive->vertices, primitive->vertices + primitive->vertexcount);
++                    for (size_t i = 0; i < vertices.size(); ++i)
++                        vertices[i].color.color = (vertices[i].color.color & 0xFF000000) |
++                            ((gpu_lighting ? lighting.colors[i] : lighting.baked_colors[i]) & 0xFFFFFF);
++                    auto facial = *primitive;
++                    facial.vertices = vertices.data();
++                    if (kind != kawai::Kind::none && kind != kawai::Kind::color_offset &&
++                        draw_kawai_model(polygon, &facial, lighting.normals, nullptr, clip, lighting.baked_colors))
++                        return true;
++                    auto gpu_light = lighting.light;
++                    gl_draw_indexed_primitive(facial.primitivetype, facial.vertextype, facial.vertices,
++                        lighting.normals.data(), facial.vertexcount, facial.indices,
++                        facial.indexcount, nullptr, polygon->boundingboxdata, gpu_lighting ? &gpu_light : nullptr, clip, true);
++                    return true;
++                }
++        }
+         return false;
+     }
+ 
+@@ -381,7 +528,12 @@ namespace ff7::field
+                 if (polygon_set->indexed_primitives)
+                 {
+                     // Use the blink and mouth replacement groups, not all textured head polygons.
++                    if (cache.facial_set != polygon_set || cache.facial_animation != field_anim_data)
++                        cache.lighting = {};
+                     cache.facial_polygon = polygon_set->polygon_data;
++                    cache.facial_set = polygon_set;
++                    cache.facial_animation = field_anim_data;
++                    cache.facial_bone = bone_idx;
+                     cache.facial_primitives[0] = polygon_set->indexed_primitives[i];
+                     if (i + 1 < polygon_set->numgroups)
+                         cache.facial_primitives[1] = polygon_set->indexed_primitives[i + 1];
+diff --git a/src/ff7/field/kawai_eyetx.h b/src/ff7/field/kawai_eyetx.h
+index 46fb3831..c4eec33d 100644
+--- a/src/ff7/field/kawai_eyetx.h
++++ b/src/ff7/field/kawai_eyetx.h
+@@ -22,7 +22,7 @@ namespace ff7::field
+     void ff7_field_initialize_eyetx();
+     void ff7_field_reset_blink_frames();
+     void ff7_field_set_mouth_index(byte model_id, byte mouth_index);
+-    bool ff7_field_is_facial_primitive(const polygon_data *polygon, const indexed_primitive *primitive);
++    bool draw_field_facial_primitive(polygon_data* polygon, indexed_primitive* primitive, uint32_t clip);
+     void ff7_handle_KAWAI_reset();
+     int ff7_field_models_eye_to_model(char* model_name);
+     int ff7_field_blink_eye_sub_649B50(field_animation_data *field_anim_data, field_model_blink_data *blink_data);
+diff --git a/src/ff7/graphics.cpp b/src/ff7/graphics.cpp
+index eab07e5e..15310ff0 100644
+--- a/src/ff7/graphics.cpp
++++ b/src/ff7/graphics.cpp
+@@ -504,6 +504,56 @@ static void apply_struc110_transforms(struct matrix *matrix, struct struc_110 *s
+ 	matrix->_43 += struc_110->position.z;
+ }
+ 
++bool get_model_initial_pose(hrc_data* model, anim_header* animation, std::vector<matrix>& pose)
++{
++	if (!model || !animation || !animation->num_frames || !animation->anim_frames || !model->bone_list ||
++		(animation->use_matrix_array && !animation->matrix_array))
++	{
++		ffnx_unexpected_once("Cannot prepare model lighting: missing initial animation, matrices or skeleton\n");
++		return false;
++	}
++	auto* frame = &animation->anim_frames[0];
++	const bool alternate = model->field_A4 && *model->field_A4;
++	auto root_animation = alternate ? ff7_externals._root_animation : ff7_externals.root_animation;
++	auto frame_animation = alternate ? ff7_externals._frame_animation : ff7_externals.frame_animation;
++	std::vector<matrix> stack(1);
++	pose.resize(model->num_bones);
++	if (animation->use_matrix_array) stack.back() = animation->matrix_array[0];
++	else root_animation(&stack.back(), frame, animation, model);
++	list_node* node;
++	LIST_FOR_EACH(node, model->bone_list)
++	{
++		auto* entry = reinterpret_cast<bone_list_member*>(&node->object);
++		if (entry->bone_type == 2)
++		{
++			if (stack.size() == 1)
++			{
++				ffnx_unexpected_once("Cannot prepare model lighting: unbalanced skeleton\n");
++				return false;
++			}
++			stack.pop_back();
++			continue;
++		}
++		if (entry->bone_type != 1) continue;
++		if (entry->bone_index >= model->num_bones)
++		{
++			ffnx_unexpected_once("Cannot prepare model lighting: invalid bone index\n");
++			return false;
++		}
++		auto* bone = &model->bones[entry->bone_index];
++		vector3<float> zero{};
++		auto* rotation = entry->bone_index < animation->num_bones ? &frame->data[entry->bone_index] : &zero;
++		matrix local;
++		if (animation->use_matrix_array)
++			local = animation->matrix_array[entry->bone_index + 1];
++		else
++			frame_animation(entry->bone_index, &local, rotation, frame, animation, bone, model);
++		multiply_matrix(&local, &stack.back(), &pose[entry->bone_index]);
++		stack.push_back(pose[entry->bone_index]);
++	}
++	return true;
++}
++
+ void draw_3d_model(uint32_t current_frame, struct anim_header *anim_header, struct struc_110 *struc_110, struct hrc_data *hrc_data, struct ff7_game_obj *game_object)
+ {
+ 	struct anim_frame *anim_frame;
+diff --git a/src/gl.h b/src/gl.h
+index 1b9160af..c5cb9929 100644
+--- a/src/gl.h
++++ b/src/gl.h
+@@ -70,6 +70,8 @@ struct driver_state
+ 	struct matrix d3dprojection_matrix;
+ 	ff7::field::kawai::Effect kawai_effect;
+ 	struct matrix kawai_camera_matrix;
++	bool psx_field_facial;
++	ff7::field::kawai::Vector psx_field_facial_filter;
+ };
+ 
+ static_assert(std::is_trivially_copyable_v<driver_state>);
+diff --git a/src/gl/gl.cpp b/src/gl/gl.cpp
+index 25fb1b39..d00b399c 100644
+--- a/src/gl/gl.cpp
++++ b/src/gl/gl.cpp
+@@ -181,6 +181,8 @@ void gl_load_state(struct driver_state *src, bool bind_textures)
+ 
+ 	current_state.kawai_effect = src->kawai_effect;
+ 	current_state.kawai_camera_matrix = src->kawai_camera_matrix;
++	current_state.psx_field_facial = src->psx_field_facial;
++	current_state.psx_field_facial_filter = src->psx_field_facial_filter;
+ 	common_setviewport(src->viewport[0], src->viewport[1], src->viewport[2], src->viewport[3], 0);
+ 	gl_set_blend_func(src->blend_mode);
+ 	internal_set_renderstate(V_WIREFRAME, src->wireframe, 0);
+@@ -262,9 +264,12 @@ namespace
+ 	{
+ 		ff7::field::kawai::Effect effect = current_state.kawai_effect;
+ 		matrix camera = current_state.kawai_camera_matrix;
++		bool facial = current_state.psx_field_facial;
++		ff7::field::kawai::Vector facial_filter = current_state.psx_field_facial_filter;
+ 
+ 		explicit KawaiDrawScope(polygon_data* polygon)
+ 		{
++			current_state.psx_field_facial = false;
+ 			ff7::field::bind_kawai_effect(ff8 ? nullptr : polygon);
+ 		}
+ 
+@@ -272,33 +277,10 @@ namespace
+ 		{
+ 			current_state.kawai_effect = effect;
+ 			current_state.kawai_camera_matrix = camera;
++			current_state.psx_field_facial = facial;
++			current_state.psx_field_facial_filter = facial_filter;
+ 		}
+ 	};
+-
+-	bool draw_field_facial_texture(indexed_primitive* ip, polygon_data* polygon, uint32_t clip)
+-	{
+-		if (ff8 || !ff7::field::ff7_field_is_facial_primitive(polygon, ip)) return false;
+-
+-		std::vector<nvertex> vertices((nvertex*)ip->vertices, (nvertex*)ip->vertices + ip->vertexcount);
+-		std::vector<uint32_t> colors;
+-		colors.reserve(vertices.size());
+-		for (auto& vertex : vertices)
+-		{
+-			vertex.color.r = vertex.color.g = vertex.color.b = 255;
+-			colors.push_back(vertex.color.color);
+-		}
+-		auto facial = *ip;
+-		facial.vertices = vertices.data();
+-
+-		// The enclosing KawaiDrawScope restores this; retain non-lighting script effects.
+-		auto& kind = current_state.kawai_effect.kind;
+-		if (kind == ff7::field::kawai::Kind::lighting || kind == ff7::field::kawai::Kind::positional_lighting)
+-			kind = ff7::field::kawai::Kind::none;
+-		if (!ff7::field::draw_kawai_model(polygon, &facial, {}, nullptr, clip, colors))
+-			gl_draw_indexed_primitive(facial.primitivetype, facial.vertextype, facial.vertices, nullptr,
+-				facial.vertexcount, facial.indices, facial.indexcount, nullptr, nullptr, nullptr, clip, true);
+-		return true;
+-	}
+ }
+ 
+ void gl_draw_without_lighting(struct indexed_primitive* ip, struct polygon_data *polydata, struct light_data* lightdata, uint32_t clip)
+@@ -310,7 +292,7 @@ void gl_draw_without_lighting(struct indexed_primitive* ip, struct polygon_data
+ 		gl_draw_external_mesh(externalMesh, lightdata);
+ 		return;
+ 	}
+-	if (draw_field_facial_texture(ip, polydata, clip)) return;
++	if (!ff8 && ff7::field::draw_field_facial_primitive(polydata, ip, clip)) return;
+ 	
+ 	static std::vector<vector3<float>> normals;
+ 	if (!ff8 && current_state.kawai_effect.kind != ff7::field::kawai::Kind::none)
+@@ -336,7 +318,7 @@ void gl_draw_with_lighting(struct indexed_primitive *ip, struct polygon_data *po
+ 		gl_draw_external_mesh(externalMesh, lightdata);
+ 		return;
+ 	}
+-	if (draw_field_facial_texture(ip, polydata, clip)) return;
++	if (!ff8 && ff7::field::draw_field_facial_primitive(polydata, ip, clip)) return;
+ 
+ 	static std::vector<vector3<float>> normals;
+ 	if (!ff8)
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index ee987a72..37428ab9 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -163,13 +163,11 @@ void Renderer::setCommonUniforms()
+     };
+     if (uniform_log) ffnx_trace("%s: FSMoreMovieFlags XYZW(chroma location %f, reserved %f, reserved %f, reserved %f)\n", __func__, internalState.FSMoreMovieFlags[0], internalState.FSMoreMovieFlags[1], internalState.FSMoreMovieFlags[2], internalState.FSMoreMovieFlags[3]);
+ 
+-    internalState.gameLightingFlags = {
+-        (float)game_lighting,
+-        NULL,
+-        NULL,
+-        NULL,
+-    };
+-    if (uniform_log) ffnx_trace("%s: gameLightingFlags XYZW(game_lighting %f, NULL, NULL, NULL)\n", __func__, internalState.gameLightingFlags[0]);
++    internalState.gameLightingFlags[0] = (float)game_lighting;
++    internalState.gameLightingFlags[1] = !ff8 && current_state.psx_field_facial ? 1.0f : 0.0f;
++    internalState.gameLightingFlags[3] = 0;
++    if (uniform_log) ffnx_trace("%s: gameLightingFlags XYZW(game_lighting %f, psxFieldFacial %f, useGameLighting %f, NULL)\n",
++        __func__, internalState.gameLightingFlags[0], internalState.gameLightingFlags[1], internalState.gameLightingFlags[2]);
+ 
+     setUniform(RendererUniform::FS_ALPHA_FLAGS, internalState.FSAlphaFlags.data());
+     setUniform(RendererUniform::FS_MISC_FLAGS, internalState.FSMiscFlags.data());
+@@ -210,9 +208,9 @@ void Renderer::setTextureFlagsUniforms()
+         (float)(internalState.texHandlers[RendererTextureSlot::TEX_NML].idx != bgfx::kInvalidHandle),
+         (float)(internalState.texHandlers[RendererTextureSlot::TEX_PBR].idx != bgfx::kInvalidHandle),
+         (float)(specularIblTexture.idx != bgfx::kInvalidHandle && diffuseIblTexture.idx != bgfx::kInvalidHandle && envBrdfTexture.idx != bgfx::kInvalidHandle),
+-        NULL
++        (float)internalState.bIsExternalTexture
+     };
+-    if (uniform_log) ffnx_trace("%s: FSTexFlags XYZW(isNmlTextureLoaded %f, isPbrTextureLoaded %f, isIblTextureLoaded %f, NULL)\n", __func__, internalState.FSTexFlags[0], internalState.FSTexFlags[1], internalState.FSTexFlags[2]);
++    if (uniform_log) ffnx_trace("%s: FSTexFlags XYZW(isNmlTextureLoaded %f, isPbrTextureLoaded %f, isIblTextureLoaded %f, isExternalTexture %f)\n", __func__, internalState.FSTexFlags[0], internalState.FSTexFlags[1], internalState.FSTexFlags[2], internalState.FSTexFlags[3]);
+ 
+     setUniform(RendererUniform::FS_TEX_FLAGS, internalState.FSTexFlags.data());
+ }
+@@ -2685,6 +2683,7 @@ void Renderer::setGameLightData(light_data* lightdata)
+     {
+         useGameLighting = false;
+     }
++    internalState.gameLightingFlags[2] = useGameLighting ? 1.0f : 0.0f;
+ 
+     if (useGameLighting)
+     {
+@@ -2779,4 +2778,15 @@ void Renderer::setGameLightData(light_data* lightdata)
+         internalState.gameScriptedLightColor[1] = 1.0;
+         internalState.gameScriptedLightColor[2] = 1.0;
+     }
++    if (!ff8 && current_state.psx_field_facial)
++    {
++        for (size_t i = 0; i < 3; ++i)
++            internalState.gameScriptedLightColor[i] = current_state.psx_field_facial_filter[i];
++        if (current_state.kawai_effect.kind == ff7::field::kawai::Kind::color_offset)
++        {
++            for (size_t i = 0; i < 3; ++i)
++                internalState.kawaiColorOffset[i] = std::floor(current_state.kawai_effect.color[i]) / 255.0f;
++            internalState.kawaiColorOffset[3] = 1;
++        }
++    }
+ }

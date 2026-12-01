@@ -1070,13 +1070,22 @@ EDITS = [
     ('ff7/japanese_text.cpp', '(*(ff7_graphics_object**)ff7_externals.menu_objects, game_object);',
      '((ff7_graphics_object*)*(gptr<ff7_graphics_object>*)ff7_externals.menu_objects, game_object);   // FF7Recomp: guest cell'),
     # Facial textures draw a recoloured copy of a game primitive: its vertices go behind the
-    # copy's gptr member, so they live in a guest scratch buffer.
-    ('gl/gl.cpp', '\t\tfacial.vertices = vertices.data();',
+    # copy's gptr member, so they live in a guest scratch buffer. (FFNx 4ff9444, backported for
+    # #103 in patches/ffnx/0002, moved this copy from gl.cpp to kawai_eyetx.cpp.)
+    ('ff7/field/kawai_eyetx.cpp', '                    facial.vertices = vertices.data();',
      '#ifdef FFNX_ANDROID\n'
-     '\t\tfacial.vertices = ffnx_guest_scratch<nvertex, __LINE__>(vertices.data(), vertices.size());\n'
+     '                    facial.vertices = ffnx_guest_scratch<nvertex, __LINE__>(vertices.data(), vertices.size());\n'
      '#else\n'
-     '\t\tfacial.vertices = vertices.data();\n'
+     '                    facial.vertices = vertices.data();\n'
      '#endif'),
+    # #103 (FFNx 4ff9444 facial lighting): its auto* locals take gptr members; name the types.
+    ('ff7/field/kawai_eyetx.cpp', '            auto* polygon = cache.facial_set->polygon_data;',
+     '            polygon_data* polygon = cache.facial_set->polygon_data;   // FF7Recomp: gptr member'),
+    ('ff7/field/kawai_eyetx.cpp', '                    const auto* light = cache.facial_set->light;',
+     '                    const ff7_light* light = cache.facial_set->light;   // FF7Recomp: gptr member'),
+    ('ff7/field/kawai_eyetx.cpp',
+     '                    std::vector<nvertex> vertices(primitive->vertices, primitive->vertices + primitive->vertexcount);',
+     '                    std::vector<nvertex> vertices((nvertex*)primitive->vertices, (nvertex*)primitive->vertices + primitive->vertexcount);   // FF7Recomp: gptr'),
     # A model whose head piece a mod leaves out: the game skips missing pieces, the blink code must too (GitHub #67).
     ('ff7/field/kawai_eyetx.cpp', '                polygon_set = bones->rsd_array->rsd_data->polygon_set;\n',
      '                // FF7Recomp: the head piece can be missing (a mod without its file)\n'
@@ -1834,7 +1843,7 @@ EDITS = [
     # textures with the state, forgets the running session's at a load, and unloads the
     # saved session's (nothing else holds them).
     ('ff7/field/kawai_eyetx.cpp',
-     '    bool ff7_field_is_facial_primitive(const polygon_data *polygon, const indexed_primitive *primitive)\n',
+     '    bool draw_field_facial_primitive(polygon_data* polygon, indexed_primitive* primitive, uint32_t clip)\n',
      '    // FF7Recomp: save states (src/ffnx_port/savestate_ffnx.cpp, GitHub #68/#74)\n'
      '    void ff7r_facial_owned_textures(void (*fn)(uint32_t va, void *ctx), void *ctx)\n'
      '    {\n'
@@ -1863,7 +1872,7 @@ EDITS = [
      '        ff7_externals.field_unload_model_tex(guest::ptr_of<p_hundred>(va));\n'
      '    }\n'
      '\n'
-     '    bool ff7_field_is_facial_primitive(const polygon_data *polygon, const indexed_primitive *primitive)\n'),
+     '    bool draw_field_facial_primitive(polygon_data* polygon, indexed_primitive* primitive, uint32_t clip)\n'),
     # External sfx (sfx mods): sfx_state had 5 entries, one per game channel 1..5, but FFNx
     # writes it for channel 6 too: ff7_sfx_stop (every battle swirl) stops 1..6 and clears
     # sfx_state[5].sound_id, and ff7_sfx_load_and_play_with_speed plays on 6 through

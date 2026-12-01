@@ -434,7 +434,7 @@ static_assert(sizeof(struct field_event_data) == 136, "layout: sizeof field_even
 static_assert(offsetof(struct field_event_data, opcode_params) == 4, "layout: field_event_data.opcode_params");
 static_assert(sizeof(struct field_animation_data) == 400, "layout: sizeof field_animation_data");
 static_assert(offsetof(struct field_animation_data, anim_frame_object) == 376, "layout: field_animation_data.anim_frame_object");
-static_assert(offsetof(struct field_animation_data, field_17C) == 380, "layout: field_animation_data.field_17C");
+static_assert(offsetof(struct field_animation_data, animations) == 380, "layout: field_animation_data.animations");
 static_assert(offsetof(struct field_animation_data, custom_left_eye_tex) == 384, "layout: field_animation_data.custom_left_eye_tex");
 static_assert(offsetof(struct field_animation_data, static_left_eye_tex) == 388, "layout: field_animation_data.static_left_eye_tex");
 static_assert(offsetof(struct field_animation_data, custom_right_eye_tex) == 392, "layout: field_animation_data.custom_right_eye_tex");
