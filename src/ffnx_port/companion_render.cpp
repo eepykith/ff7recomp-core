@@ -16,6 +16,8 @@ extern "C" {
 // The bottom screen is an Android Presentation: this SurfaceView with CompanionView over it,
 // transparent over the windows' area (layout below; CompanionView gets it in its snapshot).
 #include <bgfx/bgfx.h>
+#include <atomic>
+#include <chrono>
 #include <bimg/decode.h>
 #include <bx/allocator.h>
 #include <sys/stat.h>
@@ -52,7 +54,23 @@ bool g_active;                            // this frame: battle, with a bottom s
 bool g_route;                             // the next Renderer::draw goes to the bottom screen
 bool g_enabled = true;
 
+// The touch battle menu (battle_menu.cpp, CompanionView) on the bottom screen: while it is shown
+// there, the game's own battle windows (everything drawn in the band) are left off the top
+// screen. CompanionView says so every frame it draws the menu; when it stops (the panels hidden or
+// on another tab, the setting off) the windows are back within half a second. A dropped draw is
+// submitted to a tiny offscreen target nobody shows.
+constexpr uint16_t k_view_drop = 248;
+std::atomic<int64_t> g_bm_seen_ms{ 0 };
+bool g_hiding, g_drop;
+bgfx::FrameBufferHandle g_drop_fb = BGFX_INVALID_HANDLE;
+
+int64_t now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 }  // namespace
+
+extern "C" void ff7_companion_battle_menu_shown() { g_bm_seen_ms.store(now_ms()); }
 
 
 // ---- the game's pictures as the mods replace them (Settings > Screen > Game pictures, #79) ----
@@ -265,6 +283,15 @@ void ffnx_companion_frame_begin() {
     else if (g_wide_hold > 0) g_wide_hold--;
     g_wide = g_force_whole || g_wide_hold > 0;
     g_wide_seen = false;
+    g_drop = false;
+    g_hiding = !g_active && m && m->driver_mode == MODE_BATTLE && now_ms() - g_bm_seen_ms.load() < 500;
+    if (g_hiding) {
+        if (!bgfx::isValid(g_drop_fb)) g_drop_fb = bgfx::createFrameBuffer(8, 8, bgfx::TextureFormat::BGRA8);
+        bgfx::setViewFrameBuffer(k_view_drop, g_drop_fb);
+        bgfx::setViewRect(k_view_drop, 0, 0, 8, 8);
+        bgfx::setViewMode(k_view_drop, bgfx::ViewMode::Sequential);
+        bgfx::touch(k_view_drop);
+    }
     if (!g_active) return;
 
     layout();
@@ -280,7 +307,13 @@ void ffnx_companion_route_2d(const struct nvertex *v, uint32_t n) {
     g_route = false;
     if (!v || !n) return;
     if (n == 4) track_hand(v);
-    if (!g_active) return;
+    if (!g_active) {
+        if (!g_hiding) return;
+        for (uint32_t i = 0; i < n; i++)
+            if (v[i]._.y < k_band_y0 - 0.5f) return;
+        g_route = g_drop = true;              // a battle window: not on the top screen
+        return;
+    }
     for (uint32_t i = 0; i < n; i++)
         if (v[i]._.y < k_band_y0 - 0.5f) return;
     // A window across the split (the Magic/Item/Limit lists) means the wide layout: on a
@@ -298,6 +331,7 @@ void ffnx_companion_route_2d(const struct nvertex *v, uint32_t n) {
 bool ffnx_companion_take_draw(uint16_t *view) {
     if (!g_route) return false;
     g_route = false;
+    if (g_drop) { g_drop = false; *view = k_view_drop; g_extra = 0; return true; }
     *view = k_view;
     g_extra = g_nregions - 1;
     return true;
