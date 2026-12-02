@@ -546,6 +546,15 @@
              count = max_map_count;
 --- a/src/ff7/field/kawai_eyetx.cpp
 +++ b/src/ff7/field/kawai_eyetx.cpp
+@@ -180,7 +180,7 @@
+                     data.normals[i] = polygon->normaldata[index];
+                 }
+ 
+-            const auto& object = reinterpret_cast<const field_object*>(*ff7_externals.field_models_data)[model_id];
++            const auto& object = reinterpret_cast<const field_object*>(G2H(*ff7_externals.field_models_data))[model_id];   // FF7_IOS_BASED_MEMORY
+             kawai::Effect lighting;
+             lighting.color = {float(object.r_ambient), float(object.g_ambient), float(object.b_ambient)};
+             lighting.light_colors = {{{float(object.r_light1), float(object.g_light1), float(object.b_light1)},
 @@ -281,7 +281,7 @@
          facial_texture_cache &get_facial_texture_cache(int model_id, field_animation_data *animation)
          {
@@ -3013,7 +3022,7 @@
  	ff7_externals.world_sub_75A1C6 = get_relative_call(ff7_externals.world_init_variables_74E1E9, 0x3A);
  	ff7_externals.world_load_graphics_objects_75A5D5 = get_relative_call(ff7_externals.world_sub_75A1C6, 0x61);
  	ff7_externals.world_init_load_map_meshes_graphics_objects_75A283 = get_relative_call(ff7_externals.world_load_graphics_objects_75A5D5, 0x340);
-@@ -1373,26 +1374,26 @@
+@@ -1373,9 +1374,9 @@
  	ff7_externals.world_submit_draw_clouds_and_meteor_7547A6 = get_relative_call(ff7_externals.world_mode_loop_sub_74DB8C, 0x547);
  	ff7_externals.world_sub_75F0AD = get_relative_call(ff7_externals.world_sub_751EFC, 0x551);
  	ff7_externals.world_sub_75042B = get_relative_call(ff7_externals.world_compute_3d_model_data_76328F, 0x37D);
@@ -3025,13 +3034,12 @@
  	ff7_externals.engine_apply_4x4_matrix_product_with_game_obj_matrix_67D2BF = get_relative_call(ff7_externals.world_compute_skybox_data_754100, 0x85);
  	ff7_externals.engine_apply_4x4_matrix_product_between_matrices_66C6CD = (void (*)(struct matrix *, struct matrix *, struct matrix *))get_relative_call(ff7_externals.engine_apply_4x4_matrix_product_with_game_obj_matrix_67D2BF, 0x16);
  	ff7_externals.world_copy_position_75042B = (void (*)(vector4<int>* a1))get_relative_call(ff7_externals.world_sub_75C0FD, 0x52);
- 	ff7_externals.get_world_camera_front_rot_74D298 = (int (*)())get_relative_call(ff7_externals.world_sub_75C0FD, 0xF);
+@@ -1383,16 +1384,16 @@
  	ff7_externals.engine_apply_rotation_to_rot_matrix_662AD8 = (void (*)(vector3<short>*, transform_matrix*))get_relative_call(ff7_externals.world_sub_75C0FD, 0x28);
  	ff7_externals.world_get_world_current_camera_rotation_x_74D3C6 = (short (*)())get_relative_call(ff7_externals.world_sub_75C0FD, 0x30);
--	ff7_externals.world_submit_draw_effects_75C283 = (int (_stdcall *)(world_texture_data *, int, vector3<short>*, short))get_relative_call(ff7_externals.world_sub_75C0FD, 0x175);
+ 	ff7_externals.world_submit_draw_effects_75C283 = (int (_stdcall *)(world_texture_data *, int, vector3<short>*, short))get_relative_call(ff7_externals.world_sub_75C0FD, 0x175);
 -	ff7_externals.dword_E35648 = (gptr<world_effect_2d_list_node> *)get_absolute_value(ff7_externals.world_sub_75C0FD, 0x5B);
 -	ff7_externals.byte_96D6A8 = (byte*)get_absolute_value(ff7_externals.world_sub_75C0FD, 0x169);
-+	ff7_externals.world_submit_draw_effects_75C283 = (int (_stdcall *)(world_texture_data *, int, vector3<short>*, short))G2H(get_relative_call(ff7_externals.world_sub_75C0FD, 0x175));
 +	ff7_externals.dword_E35648 = (gptr<world_effect_2d_list_node> *)G2H(get_absolute_value(ff7_externals.world_sub_75C0FD, 0x5B));
 +	ff7_externals.byte_96D6A8 = (byte*)G2H(get_absolute_value(ff7_externals.world_sub_75C0FD, 0x169));
  
