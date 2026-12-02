@@ -47,7 +47,23 @@ if(NOT DEFINED FFNX_SOURCES)
 endif()
 
 # FFmpeg (tools/build_ffmpeg_android.sh): FFNx's movie player and NTSC-J gamut code.
+# FF7_IOS_FFMPEG_APPLE: FFmpeg built for Apple (the app's tools/build_ffmpeg_apple.sh)
+if(APPLE AND NOT FF7_FFMPEG_DIR)
+  if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
+      set(FF7_FFMPEG_DIR "${FF7_ROOT}/build/ffmpeg-apple-ios-simulator")
+    else()
+      set(FF7_FFMPEG_DIR "${FF7_ROOT}/build/ffmpeg-apple-ios-device")
+    endif()
+  elseif(CMAKE_OSX_ARCHITECTURES MATCHES "x86_64")
+    set(FF7_FFMPEG_DIR "${FF7_ROOT}/build/ffmpeg-apple-macos-x86_64")
+  else()
+    set(FF7_FFMPEG_DIR "${FF7_ROOT}/build/ffmpeg-apple-macos-arm64")
+  endif()
+endif()
+if(NOT FF7_FFMPEG_DIR)
 set(FF7_FFMPEG_DIR "${FF7_ROOT}/build/ffmpeg-android")
+endif()
 if(EXISTS "${FF7_FFMPEG_DIR}/lib/libavcodec.a")
   set(FF7_HAVE_FFMPEG ON)
   list(APPEND FFNX_SOURCES "video/movies.cpp" "video/ntscj.cpp")
@@ -97,6 +113,11 @@ add_library(ffnx STATIC ${FFNX_SOURCES}
 if(EXISTS "${FF7_ROOT}/src/ffnx_port/link_stubs.cpp" AND NOT FFNX_LINK_PROBE)
   target_sources(ffnx PRIVATE "${FF7_ROOT}/src/ffnx_port/link_stubs.cpp")
 endif()
+# FF7_IOS_MALLOC_SHIM
+if(APPLE)
+  # macOS/iOS: provide <malloc.h> via cmake/apple_shims
+  target_include_directories(ffnx BEFORE PRIVATE "${FF7_ROOT}/cmake/apple_shims")
+endif()
 target_include_directories(ffnx BEFORE PUBLIC
   "${FF7_ROOT}/src/ffnx_port/include"           # Win32/DirectX shims first
   "${FF7_FFMPEG_INC}"
@@ -136,11 +157,18 @@ if(FF7_HAVE_FFMPEG)
   target_link_libraries(ffnx PUBLIC z m)
   # FFmpeg's aarch64 assembly addresses its tables with adrp/add, which a shared library
   # cannot do against exported (preemptible) symbols: keep static libraries' symbols local.
+  if(NOT APPLE)
   target_link_options(ffnx INTERFACE "-Wl,--exclude-libs,ALL")
+endif()
 endif()
 # FFNx defines globals in headers and links with /FORCE:MULTIPLE (its CMakeLists.txt):
 # one definition is kept and every reference binds to it. lld's equivalent:
-target_link_options(ffnx INTERFACE "-Wl,--allow-multiple-definition")
+if(APPLE)
+  # ld64 has no --allow-multiple-definition; keep first symbol (FFNx header globals).
+  target_link_options(ffnx INTERFACE "LINKER:-undefined,error")
+else()
+  target_link_options(ffnx INTERFACE "-Wl,--allow-multiple-definition")
+endif()
 
 # Link check: an executable over the FFNx core, to list what the unported modules still
 # owe (tools/ffnx_link_stubs.py turns the undefined symbols into named stops).
@@ -150,4 +178,33 @@ if(FFNX_LINK_PROBE)
   target_link_libraries(ffnx_link_probe PRIVATE "-Wl,--whole-archive" ffnx "-Wl,--no-whole-archive" ff7_core bgfx ffnx_png ffnx_imgui ffnx_pugixml ffnx_xxhash ffnx-resources)
   # lld only reports undefined symbols in live sections; keep everything for the census.
   target_link_options(ffnx_link_probe PRIVATE "-Wl,--no-gc-sections" "-Wl,--error-limit=0" "-Wl,--no-demangle")
+endif()
+
+# FF7_IOS_SRGB_BACKENDS
+if(APPLE AND NOT FF7_HAVE_FFMPEG)
+  target_sources(ffnx PRIVATE "${FF7_ROOT}/src/apple/renderer_srgb_backends.cpp")
+endif()
+
+# FF7_IOS_FFMPEG_STUBS
+if(APPLE AND NOT FF7_HAVE_FFMPEG)
+  target_sources(ffnx PRIVATE "${FF7_ROOT}/src/apple/ffmpeg_movie_stubs.cpp")
+endif()
+
+# FF7_IOS_FFMPEG_DIR_FILE: tells tools/darwin_link_metal_boot.sh which FFmpeg libraries to link
+if(APPLE)
+  if(FF7_HAVE_FFMPEG)
+    file(WRITE "${CMAKE_BINARY_DIR}/ff7_ffmpeg_dir.txt" "${FF7_FFMPEG_DIR}")
+  else()
+    file(WRITE "${CMAKE_BINARY_DIR}/ff7_ffmpeg_dir.txt" "")
+  endif()
+endif()
+
+# FF7_IOS_ORIGINAL_PACING
+if(APPLE)
+  target_sources(ffnx PRIVATE "${FF7_ROOT}/src/apple/original_pacing.cpp")
+endif()
+
+# FF7_IOS_MOVIE_STILL
+if(APPLE AND FF7_HAVE_FFMPEG)
+  target_sources(ffnx PRIVATE "${FF7_ROOT}/src/apple/movie_still.cpp")
 endif()

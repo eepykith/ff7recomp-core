@@ -22,9 +22,16 @@ template <typename T> inline uint32_t ffnx_guest_va(T *p) {
 // A guest-memory copy of n elements in a per-call-site scratch buffer that grows as needed
 // and is reused (single game thread). For FFNx's temporary copies of game data that end up
 // behind gptr members of a native struct copy (gl.cpp's facial vertices, ...).
+extern "C" uint32_t ffnx_ss_load_generation;   // FF7_IOS_SS_SCRATCH: bumped by every save-state load
 template <typename T, int Site> inline T *ffnx_guest_scratch(const T *data, size_t n) {
     static T *buf = nullptr;
     static size_t cap = 0;
+    static uint32_t gen = 0;
+    if (gen != ffnx_ss_load_generation) {   // a load replaced game memory: buf is not ours any more
+        gen = ffnx_ss_load_generation;
+        buf = nullptr;
+        cap = 0;
+    }
     if (n > cap) {
         if (buf) guest_free(buf);
         cap = n + n / 2 + 16;

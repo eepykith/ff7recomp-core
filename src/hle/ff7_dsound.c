@@ -1,3 +1,4 @@
+// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
 /*
  * ff7_dsound.c - DirectSound for FF7's sound effects, mixed into one AAudio stream.
  *
@@ -11,7 +12,15 @@
  * runs on AAudio's callback thread and reads that memory directly (flat memory); a mutex
  * guards the voice list and per-voice state.
  */
+#if defined(__ANDROID__)
 #include <aaudio/AAudio.h>
+#define FF7_HAVE_AAUDIO 1
+#elif defined(__APPLE__)
+/* FF7_IOS_DSOUND_COREAUDIO: CoreAudio output, src/apple/ff7_dsound_coreaudio.c */
+#define FF7_HAVE_COREAUDIO 1
+#else
+#define FF7_DSOUND_SILENT 1
+#endif
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -33,8 +42,8 @@
 #define DSBSTATUS_LOOPING  0x4u
 #define DSBLOCK_FROMWRITECURSOR 0x1u
 #define DSBLOCK_ENTIREBUFFER    0x2u
-#define W32(p) (*(uint32_t *)(uintptr_t)(p))
-#define W16(p) (*(uint16_t *)(uintptr_t)(p))
+#define W32(p) (*(uint32_t *)G2H((p)))
+#define W16(p) (*(uint16_t *)G2H((p)))
 
 #define MIX_RATE 48000
 #define MAX_VOICES 256
@@ -53,7 +62,11 @@ typedef struct voice {
 
 static voice g_voices[MAX_VOICES];
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+#if defined(FF7_HAVE_AAUDIO)
 static AAudioStream *g_stream;
+#else
+static int g_stream;
+#endif
 static int g_trace;
 
 static voice *voice_of(uint32_t obj) { return &g_voices[W32(FF7_COM_STATE(obj))]; }
@@ -67,7 +80,7 @@ static void voice_gains(voice *v) {
 }
 
 static inline float sample_at(const voice *v, uint32_t frame, int ch) {
-    const uint8_t *p = (const uint8_t *)(uintptr_t)v->data + (size_t)frame * v->block;
+    const uint8_t *p = (const uint8_t *)G2H(v->data) + (size_t)frame * v->block;
     if (v->bits == 16) return (float)((const int16_t *)p)[ch < v->channels ? ch : 0] * (1.0f / 32768.0f);
     return ((float)p[ch < v->channels ? ch : 0] - 128.0f) * (1.0f / 128.0f);
 }
@@ -92,9 +105,8 @@ static inline float sample_interp(const voice *v, uint32_t fi, float t, int ch, 
     return ((c3 * t + c2) * t + c1) * t + x1;
 }
 
-static aaudio_data_callback_result_t mix_cb(AAudioStream *s, void *user, void *audio, int32_t frames) {
-    (void)s; (void)user;
-    float *out = (float *)audio;
+/* Mix every playing voice into `frames` interleaved stereo float frames at MIX_RATE. */
+static void mix_frames(float *out, int32_t frames) {
     memset(out, 0, sizeof(float) * 2 * (size_t)frames);
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < MAX_VOICES; i++) {
@@ -117,6 +129,12 @@ static aaudio_data_callback_result_t mix_cb(AAudioStream *s, void *user, void *a
     }
     pthread_mutex_unlock(&g_lock);
     for (int32_t i = 0; i < 2 * frames; i++) out[i] = out[i] > 1.0f ? 1.0f : out[i] < -1.0f ? -1.0f : out[i];
+}
+
+#if defined(FF7_HAVE_AAUDIO)
+static aaudio_data_callback_result_t mix_cb(AAudioStream *s, void *user, void *audio, int32_t frames) {
+    (void)s; (void)user;
+    mix_frames((float *)audio, frames);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
@@ -137,6 +155,25 @@ static int mixer_start(void) {
     fprintf(stderr, "[dsound] mixer: AAudio %d Hz stereo float\n", AAudioStream_getSampleRate(g_stream));
     return 0;
 }
+
+#elif defined(FF7_HAVE_COREAUDIO)
+int ff7_apple_audio_start(int rate, void (*mix)(float *out, int32_t frames));
+static int mixer_start(void) {
+    if (g_stream) return 0;
+    g_stream = 1;
+    if (ff7_apple_audio_start(MIX_RATE, mix_frames) != 0)
+        fprintf(stderr, "[dsound] mixer: no CoreAudio output; sound effects are silent\n");
+    return 0;
+}
+
+#else
+static int mixer_start(void) {
+    if (g_stream) return 0;
+    g_stream = 1;
+    fprintf(stderr, "[dsound] mixer: silent stub (no AAudio on this host)\n");
+    return 0;
+}
+#endif
 
 static int voice_alloc(void) {
     for (int i = 1; i < MAX_VOICES; i++) if (!g_voices[i].obj) return i;
@@ -173,7 +210,7 @@ static void b_Release(void) {
         /* PCM is freed with the last buffer that shares it. */
         int shared = 0;
         for (int i = 1; i < MAX_VOICES; i++) if (&g_voices[i] != v && g_voices[i].obj && g_voices[i].data == v->data) shared = 1;
-        if (!shared && v->data) guest_free((void *)(uintptr_t)v->data);
+        if (!shared && v->data) guest_free((void *)G2H(v->data));
         memset(v, 0, sizeof *v);
         pthread_mutex_unlock(&g_lock);
     }
@@ -337,7 +374,7 @@ static void s_GetCaps(void) {             /* (this, DSCAPS*) */
     uint32_t c = A32(1);
     if (!c) RET(DSERR_INVALIDPARAM, 2);
     uint32_t size = W32(c);
-    memset((void *)(uintptr_t)(c + 4), 0, size > 4 ? size - 4 : 0);
+    memset((void *)G2H((c + 4)), 0, size > 4 ? size - 4 : 0);
     /* PRIMARYMONO|STEREO|8BIT|16BIT, CONTINUOUSRATE, SECONDARYMONO|STEREO|8BIT|16BIT */
     W32(c + 4) = 0x1u | 0x2u | 0x4u | 0x8u | 0x10u | 0x100u | 0x200u | 0x400u | 0x800u;
     W32(c + 8) = 100; W32(c + 12) = 200000;

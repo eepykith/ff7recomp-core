@@ -1,3 +1,4 @@
+// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
 /*
  * ff7_user32.c - the USER32 imports ff7_en.exe needs beyond pcrecomp's win32hle.
  */
@@ -20,7 +21,7 @@ static void u_MessageBoxA(void) {
     RET(kind == 3 || kind == 4 ? 6u : 1u, 4);
 }
 
-#define W32(p) (*(uint32_t *)(uintptr_t)(p))
+#define W32(p) (*(uint32_t *)G2H((p)))
 
 /* The display the guest is told about: the Thor's main screen. */
 #define SCREEN_W 1920

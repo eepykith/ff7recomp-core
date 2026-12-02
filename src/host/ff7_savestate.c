@@ -1,3 +1,4 @@
+// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
 /*
  * ff7_savestate.c - save states: the whole running game, saved and loaded at a frame
  * boundary (docs/SAVESTATES.md).
@@ -62,12 +63,18 @@ static uint64_t g_depth_now;            /* measured at the top of ff7_savestate_
 static uint64_t host_depth_at(void *frame) {
     static uintptr_t top;
     if (!top) {
+#if defined(__APPLE__)
+        void *base = pthread_get_stackaddr_np(pthread_self());
+        size_t size = pthread_get_stacksize_np(pthread_self());
+        if (base && size) top = (uintptr_t)base + size;
+#else
         pthread_attr_t a;
         void *base; size_t size;
         if (pthread_getattr_np(pthread_self(), &a) == 0) {
             if (pthread_attr_getstack(&a, &base, &size) == 0) top = (uintptr_t)base + size;
             pthread_attr_destroy(&a);
         }
+#endif
     }
     return top ? (uint64_t)(top - (uintptr_t)frame) : 0;
 }
@@ -106,7 +113,7 @@ static int rec(buf_t *b, uint32_t id, const void *d, uint32_t n) {
 static int rec_mem(buf_t *b, uint32_t lo, uint32_t hi) {
     if (hi <= lo) return 0;
     uint32_t h[3] = { R_MEM, (hi - lo) + 4, lo };
-    return buf_put(b, h, sizeof h) || buf_put(b, (const void *)(uintptr_t)lo, hi - lo);
+    return buf_put(b, h, sizeof h) || buf_put(b, (const void *)G2H(lo), hi - lo);
 }
 
 /* ---- hooks (the FFNx port's state) ------------------------------------------------------- */
@@ -325,7 +332,7 @@ static void apply(const uint8_t *p, size_t n) {
         case R_MEM: {
             uint32_t va;
             memcpy(&va, d, 4);
-            memcpy((void *)(uintptr_t)va, d + 4, len - 4);
+            memcpy((void *)G2H(va), d + 4, len - 4);
             break;
         }
         case R_FREE: {

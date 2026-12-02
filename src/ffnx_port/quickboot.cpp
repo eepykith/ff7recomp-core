@@ -1,3 +1,7 @@
+// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
+extern "C" {
+#include "recomp_types.h"
+}
 // quickboot.cpp - straight from launch to the game: skips the credits, picks New Game (or
 // Continue and the first save) on the title screen, and skips the opening FMV, by driving the
 // game's own flow -- the presses a player would make, timed off the game's mode instead of
@@ -92,6 +96,7 @@ int read_target() {
         }
     }
     if (!std::strncmp(buf, "newgame", 7)) return 0;
+    if (!std::strncmp(buf, "title", 5)) return 3;   // FF7_IOS_QUICKBOOT_TITLE: stop on the title screen
     if (!std::strncmp(buf, "resume", 6)) {
         // "resume N" (slot N), or "resume NAME": a named state, savestates/NAME.ff7s (tests)
         const char *arg = buf + 6;
@@ -134,7 +139,7 @@ void quickboot_frame() {
     if (g_target == -2) {
         g_target = read_target();
         g_started = now_ms();
-        if (g_target >= 0) ffnx_info("quickboot: %s\n", g_target == 2 ? "resume the save state" : g_target ? "continue" : "new game");
+        if (g_target >= 0) ffnx_info("quickboot: %s\n", g_target == 3 ? "title screen" : g_target == 2 ? "resume the save state" : g_target ? "continue" : "new game");
     }
     if (g_target < 0 || g_done) return;
     const int64_t t = now_ms();
@@ -159,8 +164,9 @@ void quickboot_frame() {
         if (in_mode > 300) press(PAD_START, t, 250);
         break;
     case MODE_MAIN_MENU: {
+        if (g_target == 3) { ff7_platform_pad_inject(0); finish("at the title screen"); break; }
         if (in_mode < 800) break;                            // the menu fading in
-        const uint8_t cursor = *(volatile uint8_t *)(uintptr_t)TITLE_CURSOR;
+        const uint8_t cursor = *(volatile uint8_t *)G2H(TITLE_CURSOR);
         if (g_title_presses == 0) {
             if (cursor != g_target) press(PAD_UP, t, 300);
             else if (t - g_last_press >= 300) { press(PAD_OK, t, 0); g_title_presses = 1; }
@@ -174,7 +180,8 @@ void quickboot_frame() {
     }
     case MODE_FIELD:
         ff7_platform_pad_inject(0);
-        if (ff7_externals.movie_object && ff7_externals.movie_object->is_playing) {
+        if (ff7_externals.movie_object && ff7_externals.movie_object->is_playing
+            && !std::getenv("FF7_QUICKBOOT_KEEP_FMV")) {   // FF7_IOS_QUICKBOOT_KEEP_FMV
             if (t - g_last_skip > 500) { ff7_skip_movies(); g_last_skip = t; }
         } else if ((g_last_skip && t - g_last_skip > 1500) || in_mode > 6000) {
             finish("in the field");                          // the FMV starts a moment into the field

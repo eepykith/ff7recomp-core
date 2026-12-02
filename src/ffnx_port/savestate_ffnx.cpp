@@ -1,3 +1,7 @@
+// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
+extern "C" {
+#include "recomp_types.h"
+}
 // savestate_ffnx.cpp - what the save states (src/host/ff7_savestate.c) need from FFNx: the
 // game's mode, whether this moment can be saved, an on-screen note, and FFNx's texture sets.
 //
@@ -41,6 +45,11 @@ std::vector<uint32_t> g_restored;          // the sets of a state being loaded
 }
 
 extern "C" void ffnx_ss_texture_set_created(uint32_t ts) { g_sets.insert(ts); }
+extern "C" FILE *ffnx_file_host_fd(struct ff7_file *file);                 // FF7_IOS_SS_FILES: ff7/file.cpp
+extern "C" void ffnx_file_set_host_fd(struct ff7_file *file, FILE *fd);
+namespace { extern std::set<uint32_t> g_files; }
+extern "C" void ffnx_ss_file_opened(struct ff7_file *file) { g_files.insert(guest::to_va(file)); }
+extern "C" void ffnx_ss_file_closed(struct ff7_file *file) { g_files.erase(guest::to_va(file)); }
 extern "C" void ffnx_ss_texture_set_destroyed(uint32_t ts) { g_sets.erase(ts); }
 
 namespace {
@@ -55,16 +64,19 @@ int ss_save(void *, ff7_ss_writer put, void *buf) {
 // The running game's sets are about to be replaced: free their GPU textures (their guest
 // bytes are about to be overwritten, so read the handles now).
 void ss_before_load(void *) {
+    std::set<uint32_t> gone;   // FF7_IOS_SS_DEFAULT_TEX: each GPU texture once (palettes share the fallback)
     for (uint32_t a : g_sets) {
-        struct ff7_texture_set *ts = (struct ff7_texture_set *)(uintptr_t)a;
+        struct ff7_texture_set *ts = (struct ff7_texture_set *)G2H(a);
         struct gl_texture_set *gl = ts->ogl.gl_set;
         uint32_t *handles = ts->texturehandle;
         if (!gl || !handles) continue;
         for (uint32_t i = 0; i < gl->textures; i++)
-            if (handles[i]) newRenderer.deleteTexture(handles[i]);
-        for (auto &kv : gl->additional_textures) if (kv.second) newRenderer.deleteTexture(kv.second);
-        for (auto &kv : gl->animated_textures) if (kv.second) newRenderer.deleteTexture(kv.second);
+            if (handles[i]) gone.insert(handles[i]);
+        if (gl->default_texture_id) gone.insert(gl->default_texture_id);
+        for (auto &kv : gl->additional_textures) if (kv.second) gone.insert(kv.second);
+        for (auto &kv : gl->animated_textures) if (kv.second) gone.insert(kv.second);
     }
+    for (uint32_t h : gone) newRenderer.deleteTexture(h);
     g_sets.clear();
 }
 
@@ -81,7 +93,7 @@ void ss_restore(void *, const void *data, size_t n) {
 void ss_after_load(void *) {
     int sets = 0, uploads = 0;
     for (uint32_t a : g_restored) {
-        struct ff7_texture_set *ts = (struct ff7_texture_set *)(uintptr_t)a;
+        struct ff7_texture_set *ts = (struct ff7_texture_set *)G2H(a);
         struct gl_texture_set *gl = ts->ogl.gl_set;
         g_sets.insert(a);
         if (!gl) continue;
@@ -90,6 +102,7 @@ void ss_after_load(void *) {
         new (&gl->animated_textures) std::map<std::string, uint32_t>();
         new (&gl->additional_textures) std::map<uint16_t, uint32_t>();
         for (short slot = RendererTextureSlot::TEX_NML; slot < RendererTextureSlot::COUNT; slot++) gl->additional_textures[slot] = 0;
+        gl->default_texture_id = 0;   // FF7_IOS_SS_DEFAULT_TEX: the saved moment's, deleted: load it again
         uint32_t *handles = ts->texturehandle;
         struct tex_header *generic = ts->tex_header;
         if (!handles || !generic) continue;
@@ -204,11 +217,109 @@ void deferred_after_load(void *) {
 }
 const ff7_savestate_hook g_deferred_hook = { "ffnx-deferred", nullptr, deferred_save, nullptr, deferred_restore, deferred_after_load };
 
+// ---- FF7_IOS_SS_FILES: the game's open plain files (ff7/file.cpp). Their FILE* is host memory
+// kept in guest memory: a state holds it from its own moment and run. The state keeps each open
+// file and its position; a load closes the current FILEs and reopens the state's.
+std::set<uint32_t> g_files;                // live ff7_file objects (guest addresses)
+struct SavedFile { uint32_t file; uint32_t pos; };
+std::vector<SavedFile> g_files_restored;
+bool g_files_have;                         // the state has the record (states from before 0.2.4 do not)
+std::vector<std::pair<uint32_t, std::string>> g_files_before;   // open when the load began: their names
+
+int files_save(void *, ff7_ss_writer put, void *buf) {
+    std::vector<SavedFile> v;
+    for (uint32_t a : g_files) {
+        FILE *fd = ffnx_file_host_fd(guest::ptr_of<struct ff7_file>(a));
+        long pos = fd ? std::ftell(fd) : -1;
+        v.push_back({ a, pos < 0 ? 0u : (uint32_t)pos });
+    }
+    return put(buf, v.data(), v.size() * sizeof(SavedFile));
+}
+void files_before_load(void *) {
+    g_files_before.clear();
+    for (uint32_t a : g_files) {
+        struct ff7_file *f = guest::ptr_of<struct ff7_file>(a);
+        if (f && f->name) g_files_before.emplace_back(a, std::string((const char *)f->name));
+        if (FILE *fd = ffnx_file_host_fd(f)) { std::fclose(fd); ffnx_file_set_host_fd(f, nullptr); }
+    }
+    g_files.clear();
+}
+void files_restore(void *, const void *data, size_t n) {
+    g_files_have = true;
+    g_files_restored.resize(n / sizeof(SavedFile));
+    if (!g_files_restored.empty()) std::memcpy(g_files_restored.data(), data, g_files_restored.size() * sizeof(SavedFile));
+}
+void files_after_load(void *) {
+    int reopened = 0, missing = 0;
+    if (!g_files_have) {
+        // an older state: no record. The files open now that the state's memory has at the same
+        // place under the same name (audio.dat, opened once at start-up) are reopened at 0; the
+        // game seeks before it reads.
+        g_files_restored.clear();
+        for (const auto &b : g_files_before) {
+            struct ff7_file *f = guest::ptr_of<struct ff7_file>(b.first);
+            if (f && f->fd && !f->context.use_lgp && f->name && b.second == (const char *)f->name)
+                g_files_restored.push_back({ b.first, 0 });
+        }
+    }
+    g_files_have = false;
+    g_files_before.clear();
+    for (const SavedFile &s : g_files_restored) {
+        struct ff7_file *f = guest::ptr_of<struct ff7_file>(s.file);
+        if (!f || !f->fd || f->context.use_lgp || !f->name) continue;
+        const char *name = (const char *)f->name;
+        const char *mode = f->context.mode == FF7_FMODE_READ ? "rb" : f->context.mode == FF7_FMODE_READ_TEXT ? "r" : "r+b";
+        FILE *fd = fopen(name, mode);
+        if (!fd && std::strcmp(mode, "r+b") == 0) fd = fopen(name, "rb");
+        ffnx_file_set_host_fd(f, fd);
+        if (fd) { std::fseek(fd, (long)s.pos, SEEK_SET); g_files.insert(s.file); reopened++; }
+        else { missing++; ffnx_error("savestate: could not reopen %s\n", name); }
+    }
+    g_files_restored.clear();
+    ffnx_info("savestate: %d open file(s) reopened%s\n", reopened, missing ? " (some missing)" : "");
+}
+const ff7_savestate_hook g_files_hook = { "ffnx-files", nullptr, files_save, files_before_load, files_restore, files_after_load };
+
 struct Register {
     Register() { ff7_savestate_register(&g_hook); ff7_savestate_register(&g_scene_hook); ff7_savestate_register(&g_prompts_hook);
-                 ff7_savestate_register(&g_deferred_hook); }
+                 ff7_savestate_register(&g_deferred_hook); ff7_savestate_register(&g_files_hook); }
 } g_register;
 
+}  // namespace
+
+
+// ---- FF7_IOS_SS_BUFFERS: FFNx's texture conversion buffer is in game memory, its address in a host static
+extern uint32_t *image_data_cache;          // common.cpp
+extern uint32_t image_data_size_cache;
+namespace {
+struct SavedBuffers { uint32_t cache, cache_size; };
+int buffers_save(void *, ff7_ss_writer put, void *buf) {
+    SavedBuffers b{ guest::to_va(image_data_cache), image_data_size_cache };
+    return put(buf, &b, sizeof b);
+}
+uint32_t g_cache_was;
+}  // namespace
+extern "C" uint32_t ffnx_ss_load_generation = 0;   // FF7_IOS_SS_SCRATCH (include/ffnx_guest.h)
+namespace {
+void buffers_before_load(void *) {
+    ffnx_ss_load_generation++;   // FF7_IOS_SS_SCRATCH
+    // the memory they point to is about to become the state's: forget it (never free it)
+    g_cache_was = guest::to_va(image_data_cache);
+    image_data_cache = nullptr;
+    image_data_size_cache = 0;
+}
+void buffers_restore(void *, const void *data, size_t n) {
+    if (n != sizeof(SavedBuffers)) return;   // an older record: stay forgotten, allocated afresh
+    SavedBuffers b;
+    std::memcpy(&b, data, sizeof b);
+    image_data_cache = guest::ptr_of<uint32_t>(b.cache);
+    image_data_size_cache = image_data_cache ? b.cache_size : 0;
+    ffnx_info("savestate: texture buffer 0x%08X -> 0x%08X (the state's)\n", g_cache_was, b.cache);
+}
+// its restore runs as the state's records are read, before any hook's after_load (the texture
+// rebuild converts textures with image_data_cache)
+const ff7_savestate_hook g_buffers_hook = { "ffnx-buffers", nullptr, buffers_save, buffers_before_load, buffers_restore, nullptr };
+struct RegisterBuffers { RegisterBuffers() { ff7_savestate_register(&g_buffers_hook); } } g_register_buffers;
 }  // namespace
 
 extern "C" int ff7_ss_driver_mode(void) {

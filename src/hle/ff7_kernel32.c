@@ -1,3 +1,4 @@
+// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
 /*
  * ff7_kernel32.c - the KERNEL32 imports ff7_en.exe needs that pcrecomp's win32hle does
  * not provide, on libc/POSIX. Registered before win32hle, so a name here also overrides
@@ -23,15 +24,24 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#include <pthread.h>
 #include "guest_alloc.h"
 #include "win32hle.h"
 #include "ff7_hle.h"
 
 #define INVALID_HANDLE 0xFFFFFFFFu
-#define W16(p)  (*(uint16_t *)(uintptr_t)(p))
-#define W32(p)  (*(uint32_t *)(uintptr_t)(p))
+#define W16(p)  (*(uint16_t *)G2H((p)))
+#define W32(p)  (*(uint32_t *)G2H((p)))
 
-static uint32_t guest_tid(void) { return (uint32_t)gettid(); }
+static uint32_t guest_tid(void) {
+#if defined(__APPLE__)
+    uint64_t tid = 0;
+    pthread_threadid_np(NULL, &tid);
+    return (uint32_t)tid;
+#else
+    return (uint32_t)gettid();
+#endif
+}
 
 /* ------------------------------------------------------------------ heaps
  * Every guest heap shares the guest arena; the handle only has to be unique and
@@ -69,7 +79,7 @@ static void k_TlsFree(void) { uint32_t i = A32(0); if (i < TLS_SLOTS) g_tls_used
  * Owned elsewhere -> release the machine so the owner can run, then retry. */
 static void k_InitializeCriticalSection(void) {
     uint32_t cs = A32(0);
-    memset((void *)(uintptr_t)cs, 0, 24);
+    memset((void *)G2H(cs), 0, 24);
     W32(cs + 4) = 0xFFFFFFFFu;
     RETV(1);
 }
@@ -160,7 +170,7 @@ static void k_GetProcAddress(void) {
         fprintf(stderr, "[ff7] GetProcAddress(0x%08X, #%u) -> NULL\n", A32(0), name);
         RET(0, 2);
     }
-    const char *s = (const char *)(uintptr_t)name;
+    const char *s = (const char *)G2H(name);
     uint32_t va = hle_resolve(s);
     fprintf(stderr, "[ff7] GetProcAddress(0x%08X, \"%s\") -> 0x%08X\n", A32(0), s, va);
     RET(va, 2);
@@ -210,7 +220,7 @@ static void k_FormatMessageA(void) {            /* (flags, src, id, lang, buf, s
         RET((uint32_t)n, 7);
     }
     if (!buf || size <= (uint32_t)n) RET(0, 7);
-    memcpy((void *)(uintptr_t)buf, msg, (size_t)n + 1);
+    memcpy((void *)G2H(buf), msg, (size_t)n + 1);
     RET((uint32_t)n, 7);
 }
 /* GetVolumeInformationA(root, name, nameSize, serial*, maxComp*, flags*, fs, fsSize).
@@ -218,11 +228,11 @@ static void k_FormatMessageA(void) {            /* (flags, src, id, lang, buf, s
  * disc 1 so an unpatched path still passes. */
 static void k_GetVolumeInformationA(void) {
     uint32_t name = A32(1), nsz = A32(2), serial = A32(3), maxc = A32(4), fl = A32(5), fs = A32(6), fsz = A32(7);
-    if (name && nsz) snprintf((char *)(uintptr_t)name, nsz, "FF7DISC1");
+    if (name && nsz) snprintf((char *)G2H(name), nsz, "FF7DISC1");
     if (serial) W32(serial) = 0x07071997u;
     if (maxc) W32(maxc) = 255;
     if (fl) W32(fl) = 0;
-    if (fs && fsz) snprintf((char *)(uintptr_t)fs, fsz, "CDFS");
+    if (fs && fsz) snprintf((char *)G2H(fs), fsz, "CDFS");
     RET(1, 8);
 }
 
@@ -295,9 +305,9 @@ static void k_GetFullPathNameA(void) {
     else snprintf(full, sizeof full, "%s\\%s", FF7_GUEST_ROOT, name[0] == '.' && name[1] == '\\' ? name + 2 : name);
     uint32_t n = (uint32_t)strlen(full);
     if (!buf || size <= n) RET(n + 1, 4);
-    memcpy((void *)(uintptr_t)buf, full, n + 1);
+    memcpy((void *)G2H(buf), full, n + 1);
     if (fp) {
-        char *last = strrchr((char *)(uintptr_t)buf, '\\');
+        char *last = strrchr((char *)G2H(buf), '\\');
         W32(fp) = last ? (uint32_t)(uintptr_t)(last + 1) : buf;
     }
     RET(n, 4);
@@ -317,7 +327,7 @@ static int find_next(int i, uint32_t data) {
         snprintf(full, sizeof full, "%s/%s", g_find[i].dir, e->d_name);
         struct stat st;
         if (stat(full, &st) != 0) continue;
-        memset((void *)(uintptr_t)data, 0, 0x140);
+        memset((void *)G2H(data), 0, 0x140);
         W32(data) = S_ISDIR(st.st_mode) ? 0x10u : 0x80u;     /* DIRECTORY : NORMAL */
         uint64_t ft = unix_to_filetime(st.st_mtime);
         put_filetime(data + 0x04, ft);
@@ -325,7 +335,7 @@ static int find_next(int i, uint32_t data) {
         put_filetime(data + 0x14, ft);
         W32(data + 0x1C) = (uint32_t)((uint64_t)st.st_size >> 32);
         W32(data + 0x20) = (uint32_t)st.st_size;
-        snprintf((char *)(uintptr_t)(data + 0x2C), 260, "%s", e->d_name);
+        snprintf((char *)G2H((data + 0x2C)), 260, "%s", e->d_name);
         return 1;
     }
     return 0;
@@ -403,14 +413,14 @@ static void k_CompareStringW(void) {
 static void k_LCMapStringA(void) {          /* (lcid, flags, src, n, dst, dstn) */
     uint32_t flags = A32(1), src = A32(2), dst = A32(4);
     int n = (int)A32(3), dn = (int)A32(5);
-    if (n < 0) n = (int)strlen((char *)(uintptr_t)src) + 1;
+    if (n < 0) n = (int)strlen((char *)G2H(src)) + 1;
     if (!dn) RET((uint32_t)n, 6);
     if (dn < n) RET(0, 6);
     for (int i = 0; i < n; i++) {
-        int c = ((uint8_t *)(uintptr_t)src)[i];
+        int c = ((uint8_t *)G2H(src))[i];
         if (flags & LCMAP_LOWERCASE) c = tolower(c);
         if (flags & LCMAP_UPPERCASE) c = toupper(c);
-        ((uint8_t *)(uintptr_t)dst)[i] = (uint8_t)c;
+        ((uint8_t *)G2H(dst))[i] = (uint8_t)c;
     }
     RET((uint32_t)n, 6);
 }
@@ -445,7 +455,7 @@ static void k_GetLocaleInfoA(void) {        /* (lcid, type, buf, n) */
     uint32_t buf = A32(2), n = A32(3), need = (uint32_t)strlen(v) + 1;
     if (!n) RET(need, 4);
     if (n < need) RET(0, 4);
-    memcpy((void *)(uintptr_t)buf, v, need);
+    memcpy((void *)G2H(buf), v, need);
     RET(need, 4);
 }
 static void k_GetLocaleInfoW(void) {
@@ -464,7 +474,7 @@ static void k_CoInitialize(void) { RET(0, 1); }                       /* S_OK */
 static void k_CoUninitialize(void) { RETV(0); }
 static void k_CoCreateInstance(void) {   /* (rclsid, outer, ctx, riid, ppv) */
     uint32_t ppv = A32(4);
-    if (ppv) *(uint32_t *)(uintptr_t)ppv = 0;
+    if (ppv) *(uint32_t *)G2H(ppv) = 0;
     RET(0x80040154u, 5);                                               /* REGDB_E_CLASSNOTREG */
 }
 

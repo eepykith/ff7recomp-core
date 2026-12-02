@@ -1,3 +1,4 @@
+// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
 /*
  * ff7_boot.c - boot and run the lifted ff7_en.exe (shared by the headless runner and the
  * Android app).
@@ -8,12 +9,20 @@
  * name), then calls the lifted CRT entry on the calling thread.
  */
 #define _GNU_SOURCE
+#include <pthread.h>   /* ff7_guest_window_init (FF7_IOS_BASED_MEMORY) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/mman.h>
 #ifndef MAP_FIXED_NOREPLACE
+#if defined(__APPLE__)
+#define MAP_FIXED_NOREPLACE MAP_FIXED
+#else
 #define MAP_FIXED_NOREPLACE 0x100000
+#endif
+#endif
+#if defined(__APPLE__) && !defined(MAP_NORESERVE)
+#define MAP_NORESERVE 0  /* Apple MAP_NORESERVE */
 #endif
 #include "guest_alloc.h"
 #include "host.h"
@@ -78,6 +87,39 @@ static int ff7_pick_layout(uint32_t *alo, uint32_t *ahi, uint32_t *vlo, uint32_t
     return 0;
 }
 
+/* FF7_IOS_BASED_MEMORY: native arm64 keeps a 4 GB PAGEZERO, so the guest's 32-bit space is a
+ * window at g_mem_base. 4 GB aligned: a host pointer into it truncates to its guest address.
+ * Only [0, FF7_LAYOUT_MAX) is reserved, PROT_NONE until mapped; page 0 never is. Idempotent;
+ * a no-op in flat builds. */
+int ff7_guest_window_init(void) {
+#ifdef FF7_BASED_MEMORY
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static int rc = 1;
+    pthread_mutex_lock(&lock);
+    if (rc == 1) {
+        const uintptr_t span = FF7_LAYOUT_MAX, align = (uintptr_t)1 << 32;
+        uint8_t *r = (uint8_t *)mmap(NULL, span + align, PROT_NONE,
+                                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (r == MAP_FAILED) {
+            perror("[ff7] reserve guest window");
+            rc = -1;
+        } else {
+            uintptr_t b = ((uintptr_t)r + align - 1) & ~(align - 1), end = (uintptr_t)r + span + align;
+            if (b > (uintptr_t)r) munmap(r, b - (uintptr_t)r);
+            if (end > b + span) munmap((void *)(b + span), end - (b + span));
+            g_mem_base = (ptrdiff_t)b;
+            fprintf(stderr, "[ff7] guest window 0x%llx (+0x%llx), based memory\n",
+                    (unsigned long long)b, (unsigned long long)span);
+            rc = 0;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return rc;
+#else
+    return 0;
+#endif
+}
+
 int ff7_boot_and_run(const char *game_dir) {
     if (chdir(game_dir) != 0) {
         perror("[ff7] chdir to game dir");
@@ -103,10 +145,11 @@ int ff7_boot_and_run(const char *game_dir) {
     if (getenv("FF7_SIMULATE_HEAP_MB")) {
         uint32_t end = 0x12C00000u + (uint32_t)atoi(getenv("FF7_SIMULATE_HEAP_MB")) * 0x100000u;
         if (end > FF7_ARENA_LO && end <= FF7_LAYOUT_MAX &&
-            mmap((void *)(uintptr_t)FF7_ARENA_LO, end - FF7_ARENA_LO, PROT_NONE,
+            mmap((void *)G2H(FF7_ARENA_LO), end - FF7_ARENA_LO, PROT_NONE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0) != MAP_FAILED)
             fprintf(stderr, "[ff7] test: [0x%08X,0x%08X) occupied\n", FF7_ARENA_LO, end);
     }
+    if (ff7_guest_window_init() != 0) return 70;   /* FF7_IOS_BASED_MEMORY */
     if (ff7_pick_layout(&arena_lo, &arena_hi, &vm_lo, &vm_hi) != 0) return 70;
     if (guest_alloc_init(arena_lo, arena_hi) != 0) return 70;
     if (ff7_virtual_init(vm_lo, vm_hi) != 0) return 70;

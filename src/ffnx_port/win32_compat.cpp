@@ -57,7 +57,15 @@ BOOL QueryPerformanceFrequency(LARGE_INTEGER *f) { f->QuadPart = 1000000000ll; r
 void Sleep(DWORD ms) { if (ms) usleep(ms * 1000u); else sched_yield(); }
 DWORD GetLastError(void) { return t_last_error; }
 void SetLastError(DWORD e) { t_last_error = e; }
-DWORD GetCurrentThreadId(void) { return (DWORD)gettid(); }
+DWORD GetCurrentThreadId(void) {
+#if defined(__APPLE__)
+    uint64_t tid = 0;
+    pthread_threadid_np(nullptr, &tid);
+    return (DWORD)tid;
+#else
+    return (DWORD)gettid();
+#endif
+}
 DWORD GetCurrentProcessId(void) { return (DWORD)getpid(); }
 void OutputDebugStringA(LPCSTR s) { fputs(s, stderr); }
 DWORD timeGetTime(void) { return GetTickCount(); }
@@ -105,7 +113,12 @@ void GetSystemTime(LPSYSTEMTIME st) {
     st->wHour = (WORD)t.tm_hour; st->wMinute = (WORD)t.tm_min; st->wSecond = (WORD)t.tm_sec; st->wMilliseconds = (WORD)(tv.tv_usec / 1000);
 }
 BOOL GlobalMemoryStatusEx(LPMEMORYSTATUSEX m) {
+#if defined(__APPLE__)
+    long pages = sysconf(_SC_PHYS_PAGES), psz = sysconf(_SC_PAGE_SIZE);
+    long avail = pages;
+#else
     long pages = sysconf(_SC_PHYS_PAGES), avail = sysconf(_SC_AVPHYS_PAGES), psz = sysconf(_SC_PAGE_SIZE);
+#endif
     m->dwMemoryLoad = pages ? (DWORD)(100 - avail * 100 / pages) : 0;
     m->ullTotalPhys = (DWORDLONG)pages * psz; m->ullAvailPhys = (DWORDLONG)avail * psz;
     m->ullTotalPageFile = m->ullTotalPhys; m->ullAvailPageFile = m->ullAvailPhys;

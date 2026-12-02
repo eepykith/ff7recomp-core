@@ -7,12 +7,18 @@
 // VirtualAlloc region and well below ART's boot image (see src/hle/ff7_hle.h).
 // ffnx_guest.h's ffnx_guest_static<T> / ffnx_guest_static_copy hand out its pieces.
 #include <sys/mman.h>
+#if defined(__APPLE__) && !defined(MAP_FIXED_NOREPLACE)
+/* Darwin has no MAP_FIXED_NOREPLACE; MAP_FIXED is enough if the VA is free. */
+#define MAP_FIXED_NOREPLACE MAP_FIXED  /* Apple MAP_FIXED */
+#endif
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+
+extern "C" int ff7_guest_window_init(void);   // src/host/ff7_boot.c (FF7_IOS_BASED_MEMORY)
 
 namespace {
 constexpr uintptr_t k_base = 0x6B000000u;
@@ -24,9 +30,10 @@ std::mutex g_lock;
 void *ffnx_guest_static_alloc(size_t n, size_t align) {
     std::lock_guard<std::mutex> lk(g_lock);
     if (!g_next) {
-        void *p = mmap(reinterpret_cast<void *>(k_base), k_size, PROT_READ | PROT_WRITE,
+        if (ff7_guest_window_init() != 0) std::abort();   // FF7_IOS_BASED_MEMORY: may run before boot
+        void *p = mmap(G2H(k_base), k_size, PROT_READ | PROT_WRITE,
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-        if (p != reinterpret_cast<void *>(k_base)) {
+        if (p != G2H(k_base)) {
             std::fprintf(stderr, "[ffnx] FATAL: cannot reserve the guest static block at 0x%08lX (%s)\n",
                          (unsigned long)k_base, std::strerror(errno));
             std::abort();
@@ -40,5 +47,5 @@ void *ffnx_guest_static_alloc(size_t n, size_t align) {
         std::abort();
     }
     g_next = at + n;
-    return reinterpret_cast<void *>(at);   // zeroed (fresh anonymous pages)
+    return G2H(at);   // zeroed (fresh anonymous pages); FF7_IOS_BASED_MEMORY: a host pointer
 }

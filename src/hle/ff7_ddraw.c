@@ -1,3 +1,4 @@
+// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
 /*
  * ff7_ddraw.c - the DirectDraw FF7 touches before its graphics driver takes over.
  *
@@ -18,7 +19,7 @@
 #define DD_OK                0u
 #define E_NOINTERFACE        0x80004002u
 #define DDERR_INVALIDPARAMS  0x80070057u
-#define W32(p) (*(uint32_t *)(uintptr_t)(p))
+#define W32(p) (*(uint32_t *)G2H((p)))
 
 /* The mode FF7 runs in; FFNx renders at the device resolution regardless. */
 #define FF7_MODE_W 640
@@ -40,7 +41,7 @@ static void dd_QueryInterface(void) {               /* (this, riid, ppv) */
         RET(DD_OK, 3);
     }
     fprintf(stderr, "[ddraw] IDirectDraw::QueryInterface(%08X-%04X-%04X) -> E_NOINTERFACE\n",
-            d1, *(uint16_t *)(uintptr_t)(riid + 4), *(uint16_t *)(uintptr_t)(riid + 6));
+            d1, *(uint16_t *)G2H((riid + 4)), *(uint16_t *)G2H((riid + 6)));
     W32(ppv) = 0;
     RET(E_NOINTERFACE, 3);
 }
@@ -60,7 +61,7 @@ static void dd_RestoreDisplayMode(void) { RET(DD_OK, 1); }
  * ddpfPixelFormat +0x48 (dwSize, dwFlags, FourCC, RGBBitCount, R, G, B, A masks). */
 static void fill_mode(uint32_t d, uint32_t w, uint32_t h, uint32_t bpp) {
     uint32_t size = W32(d) ? W32(d) : 108;
-    memset((void *)(uintptr_t)d, 0, size);
+    memset((void *)G2H(d), 0, size);
     W32(d) = size;
     W32(d + 0x04) = 0x1u | 0x2u | 0x4u | 0x8u | 0x1000u;   /* CAPS|HEIGHT|WIDTH|PITCH|PIXELFORMAT */
     W32(d + 0x08) = h;
@@ -89,14 +90,14 @@ static void dd_EnumDisplayModes(void) {
         uint32_t args[2] = { d, ctx };
         if (!hle_call_guest(cb, 2, args)) break;     /* DDENUMRET_CANCEL */
     }
-    guest_free((void *)(uintptr_t)d);
+    guest_free((void *)G2H(d));
     RET(DD_OK, 5);
 }
 /* GetCaps(this, drv, hel): sizes kept, everything else zero (no hardware blitter). */
 static void dd_GetCaps(void) {
     for (int i = 1; i <= 2; i++) {
         uint32_t c = A32(i);
-        if (c) { uint32_t n = W32(c); memset((void *)(uintptr_t)c, 0, n); W32(c) = n; }
+        if (c) { uint32_t n = W32(c); memset((void *)G2H(c), 0, n); W32(c) = n; }
     }
     RET(DD_OK, 3);
 }
@@ -182,8 +183,8 @@ static void sf_GetPixelFormat(void) {               /* (this, DDPIXELFORMAT*) */
     uint32_t tmp = (uint32_t)(uintptr_t)guest_calloc(1, 108);
     W32(tmp) = 108;
     fill_mode(tmp, 1, 1, SURF(A32(0))->bpp);
-    memcpy((void *)(uintptr_t)pf, (void *)(uintptr_t)(tmp + 0x48), 32);
-    guest_free((void *)(uintptr_t)tmp);
+    memcpy((void *)G2H(pf), (void *)G2H((tmp + 0x48)), 32);
+    guest_free((void *)G2H(tmp));
     RET(DD_OK, 2);
 }
 static void sf_GetAttachedSurface(void) {           /* (this, caps*, surf**) */
@@ -227,8 +228,8 @@ static void blit(uint32_t dst, uint32_t dx, uint32_t dy, uint32_t src, uint32_t 
     if (h > d->h - dy) h = d->h - dy;
     if (h > s->h - sy) h = s->h - sy;
     for (uint32_t y = 0; y < h; y++)
-        memmove((uint8_t *)(uintptr_t)(d->pixels + (dy + y) * d->pitch + dx * bpp),
-                (uint8_t *)(uintptr_t)(s->pixels + (sy + y) * s->pitch + sx * bpp), (size_t)w * bpp);
+        memmove((uint8_t *)G2H((d->pixels + (dy + y) * d->pitch + dx * bpp)),
+                (uint8_t *)G2H((s->pixels + (sy + y) * s->pitch + sx * bpp)), (size_t)w * bpp);
 }
 static void rect_or_full(uint32_t r, uint32_t s, uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) {
     if (r) { *x = W32(r); *y = W32(r + 4); *w = W32(r + 8) - *x; *h = W32(r + 12) - *y; }
@@ -245,7 +246,7 @@ static void sf_Blt(void) {
         for (uint32_t y = dy; y < dy + dh && y < d->h; y++)
             for (uint32_t x = dx; x < dx + dw && x < d->w; x++) {
                 uint32_t a = d->pixels + y * d->pitch + x * (d->bpp / 8);
-                if (d->bpp == 16) *(uint16_t *)(uintptr_t)a = (uint16_t)color;
+                if (d->bpp == 16) *(uint16_t *)G2H(a) = (uint16_t)color;
                 else W32(a) = color;
             }
         RET(DD_OK, 6);

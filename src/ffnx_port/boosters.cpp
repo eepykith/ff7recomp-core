@@ -1,3 +1,7 @@
+// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
+extern "C" {
+#include "recomp_types.h"
+}
 // boosters.cpp - game boosters (docs/ROADMAP.md M8), as in the console re-releases: speed
 // 1x / 2x / 3x, random battles off, battle enhancement (party HP and MP kept full, Limit gauge
 // full). Set from the bottom screen's deck (companion.cpp commands 1, 4, 5), FFNx's L3 shortcut
@@ -158,9 +162,9 @@ extern "C" void ff7_boosters_frame() {
         // the battle's two other copies (1.02 US): the 0x44-byte party records beside the ATB
         // gauge (HP +0x38, MP +0x3A) and the 0x440-byte character records at 0xDBA498 (HP +0x10,
         // max +0x12, MP +0x14, max +0x16), which the HP/MP numbers are drawn from
-        uint16_t *rec = (uint16_t *)(uintptr_t)(k_party_rec + k_party_rec_stride * slot);
+        uint16_t *rec = (uint16_t *)G2H((k_party_rec + k_party_rec_stride * slot));
         if (rec[1] > 0) { rec[0] = rec[1]; rec[2] = rec[3]; }
-        uint16_t *atb_rec = (uint16_t *)(uintptr_t)(k_atb + k_atb_stride * slot + 0x38);
+        uint16_t *atb_rec = (uint16_t *)G2H((k_atb + k_atb_stride * slot + 0x38));
         if (rec[1] > 0) { atb_rec[0] = rec[1]; atb_rec[1] = rec[3]; }
         // the Limit gauge in battle: +0x1B of the character record (0..255; found by watching it rise
         // as the MPs shot at Cloud)

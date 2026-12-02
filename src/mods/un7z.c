@@ -208,8 +208,12 @@ static SRes stream_folder(const CSzArEx *db, UInt32 f, ILookInStreamPtr look, in
             out += made;
             g_done += made;
             if (out - synced >= (256u << 20)) {   /* keep the page cache from piling up */
+#ifdef __APPLE__   /* FF7_IOS_UN7Z */
+                fsync(fd);
+#else
                 fdatasync(fd);
                 posix_fadvise(fd, 0, (off_t)out, POSIX_FADV_DONTNEED);
+#endif
                 synced = out;
             }
         }

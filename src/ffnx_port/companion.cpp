@@ -1,3 +1,7 @@
+// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
+extern "C" {
+#include "recomp_types.h"
+}
 // companion.cpp - live game state for the Thor's bottom screen (docs/ROADMAP.md M7), and the
 // commands its touch buttons send.
 //
@@ -66,7 +70,7 @@ constexpr uint32_t k_field_uc = 0xCC040C;
 // A cutscene: a movie playing, or a field scene running with the player's control taken.
 bool cinematic(int mode) {
     if (ff7_externals.movie_object && ff7_externals.movie_object->is_playing) return true;
-    return mode == MODE_FIELD && *(const volatile uint8_t *)(uintptr_t)k_field_uc != 0;
+    return mode == MODE_FIELD && *(const volatile uint8_t *)G2H(k_field_uc) != 0;
 }
 
 }  // namespace
@@ -102,7 +106,14 @@ std::string build_snapshot() {
     static bool in_game = false;
     if (mode == MODE_FIELD || mode == MODE_BATTLE || mode == MODE_WORLDMAP) in_game = true;
     else if (mode == MODE_MAIN_MENU || mode == MODE_CREDITS || mode == MODE_GAMEOVER) in_game = false;
-    if (!in_game) return "{\"ready\":0}";
+    if (!in_game) {   // FF7_IOS_ACH_BANNER: the latest unlock reaches the banner here too
+        char at[96], b[192];
+        unsigned pts = 0;
+        const unsigned seq = ff7_achievements_last(at, sizeof at, &pts);
+        for (char *q = at; *q; q++) if (*q == '"' || *q == '\\' || (unsigned char)*q < 0x20) *q = ' ';
+        snprintf(b, sizeof b, "{\"ready\":0,\"achseq\":%u,\"ach\":\"%s\",\"achpts\":%u}", seq, at, pts);
+        return b;
+    }
 
     char loc[64] = "";
     uint32_t seconds = 0;
@@ -153,7 +164,7 @@ std::string build_snapshot() {
         if (battle) {
             const battle_actor_vars &a = ff7_externals.battle_context->actor_vars[slot];
             if (a.maxHP > 0) { hp = (unsigned)a.currentHP; mhp = (unsigned)a.maxHP; mp = a.currentMP; mmp = a.maxMP; }
-            atb = *(const uint16_t *)(uintptr_t)(k_atb + k_atb_stride * slot);
+            atb = *(const uint16_t *)G2H((k_atb + k_atb_stride * slot));
         }
         snprintf(b, sizeof b, "%s{\"name\":\"%s\",\"lv\":%d,\"hp\":%u,\"mhp\":%u,\"mp\":%u,\"mmp\":%u,\"limit\":%u,\"limlv\":%d,\"atb\":%d}",
                  first ? "" : ",", ff7_name(c.name, sizeof c.name).c_str(), (int)(unsigned char)c.level,
@@ -171,7 +182,7 @@ std::string build_snapshot() {
             if (a.maxHP <= 0) continue;
             // the scene's enemy types (up to 3, 0xB8 bytes each, name first); the actor's
             // index is its type (1.02 US)
-            std::string name = a.index < 3 ? ff7_name((const char *)(uintptr_t)(k_scene_enemies + 0xB8u * a.index), 32) : "";
+            std::string name = a.index < 3 ? ff7_name((const char *)G2H((k_scene_enemies + 0xB8u * a.index)), 32) : "";
             snprintf(b, sizeof b, "%s{\"slot\":%d,\"name\":\"%s\",\"hp\":%d,\"mhp\":%d,\"lv\":%d}", first ? "" : ",", i - 3,
                      name.c_str(), a.currentHP, a.maxHP, (int)a.level);
             j += b;
@@ -187,7 +198,9 @@ std::string build_snapshot() {
 
 // Commands: 1 speed 1x/2x/3x, 2 save state (current slot), 3 load it, 4 random battles on/off,
 // 5 battle enhancement on/off (boosters.cpp).
+extern "C" void ff7_platform_pad_frame(void) __attribute__((weak));   // FF7_IOS_PAD_FRAME
 extern "C" void ff7_companion_frame() {
+    if (ff7_platform_pad_frame) ff7_platform_pad_frame();
     ff7_companion_battle_tick();
     ff7_boosters_frame();
     ff7_achievements_frame();

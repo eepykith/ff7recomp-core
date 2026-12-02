@@ -530,7 +530,7 @@ extern "C" BOOL ClientToScreen(HWND w, LPPOINT p);
 #define _snprintf snprintf
 #define _vsnprintf vsnprintf
 #define sprintf_s(buf, n, ...) snprintf((buf), (n), __VA_ARGS__)
-#define strcpy_s(dst, n, src) (snprintf((dst), (n), "%s", (src)), 0)
+#define strcpy_s(dst, n, src) (snprintf((dst), (n), "%s", (const char *)(src)), 0)   /* FF7_IOS_BASED_MEMORY */
 #define strcat_s(dst, n, src) (strncat((dst), (src), (n) - strlen(dst) - 1), 0)
 #define _strdup strdup
 #define _access access

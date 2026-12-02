@@ -52,6 +52,12 @@ add_library(ffnx_soloud STATIC ${SOLOUD_SOURCES})
 target_include_directories(ffnx_soloud PUBLIC "${SL}/include" PRIVATE "${SL}/src/backend/miniaudio")
 target_compile_definitions(ffnx_soloud PUBLIC WITH_MINIAUDIO)
 target_compile_options(ffnx_soloud PRIVATE -w)
+# FF7_IOS_AUDIO_OBJCXX
+if(CMAKE_SYSTEM_NAME MATCHES "iOS|tvOS|visionOS")
+  set_source_files_properties("${SL}/src/backend/miniaudio/soloud_miniaudio.cpp"
+                              PROPERTIES COMPILE_OPTIONS "-xobjective-c++")
+  target_link_libraries(ffnx_soloud PUBLIC "-framework AVFoundation" "-framework AudioToolbox")
+endif()
 set_source_files_properties("${SL}/src/core/soloud_file.cpp" PROPERTIES
   COMPILE_OPTIONS "-include;${FF7_ROOT}/src/ffnx_port/include/ffnx_file_paths.h")
 if(ANDROID)

@@ -43,10 +43,15 @@ namespace guest {
 
 inline uint32_t va_of(const void *p) {
     uintptr_t a = reinterpret_cast<uintptr_t>(p);
-    if (a > 0xFFFFFFFFu) fatal("host pointer given to the guest (not guest memory)", a);
-    return static_cast<uint32_t>(a);
+    if (!a) return 0;
+    if (a - static_cast<uintptr_t>(g_mem_base) > 0xFFFFFFFFu) fatal("host pointer given to the guest (not guest memory)", a);
+    return static_cast<uint32_t>(a - static_cast<uintptr_t>(g_mem_base));   // FF7_IOS_BASED_MEMORY
 }
-template <typename T> inline T *ptr_of_raw(uint32_t va) { return reinterpret_cast<T *>(static_cast<uintptr_t>(va)); }
+// FF7_IOS_BASED_MEMORY: a data pointer into guest memory (the window at g_mem_base)
+inline bool is_guest_data(const void *p) {
+    return p && reinterpret_cast<uintptr_t>(p) - static_cast<uintptr_t>(g_mem_base) <= 0xFFFFFFFFu;
+}
+template <typename T> inline T *ptr_of_raw(uint32_t va) { return reinterpret_cast<T *>(reinterpret_cast<uintptr_t>(G2H(va))); }
 
 // ---- host handles: opaque host objects the game only stores and hands back ----------
 // FFNx's open_lgp_file returns a FILE* that the game keeps in its LGP tables and FFNx's
@@ -243,7 +248,7 @@ template <typename A> inline void put_arg(uint32_t *&w, A a) {
         // Read-only strings may be host literals (FFNx passes __FILE__ to the game's debug
         // allocator): a host one goes over as a guest copy, made once per distinct text.
         uintptr_t p = reinterpret_cast<uintptr_t>(a);
-        *w++ = !a ? 0 : p <= 0xFFFFFFFFu ? static_cast<uint32_t>(p) : guest_string(a);
+        *w++ = !a ? 0 : is_guest_data(a) ? va_of(a) : guest_string(a);   // FF7_IOS_BASED_MEMORY
     }
     else if constexpr (std::is_pointer_v<A>) {
         using T = std::remove_pointer_t<A>;
@@ -253,10 +258,10 @@ template <typename A> inline void put_arg(uint32_t *&w, A a) {
         constexpr bool scalar_out = std::is_arithmetic_v<TU> && !std::is_same_v<TU, char> &&
                                     !std::is_same_v<TU, unsigned char> && !std::is_same_v<TU, signed char>;
         if constexpr ((std::is_class_v<T> && is_complete<T>::value && !is_host_handle<TU>::value) || scalar_out) {
-            if (reinterpret_cast<uintptr_t>(a) > 0xFFFFFFFFu) { *w++ = bounce_in(a); return; }
+            if (a && !is_guest_data(a)) { *w++ = bounce_in(a); return; }   // FF7_IOS_BASED_MEMORY
         }
         if constexpr (std::is_same_v<A, char *>) {
-            if (reinterpret_cast<uintptr_t>(a) > 0xFFFFFFFFu) { *w++ = bounce_str(a); return; }
+            if (a && !is_guest_data(a)) { *w++ = bounce_str(a); return; }   // FF7_IOS_BASED_MEMORY
         }
         *w++ = to_va(a);
     }

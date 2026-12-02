@@ -1,3 +1,4 @@
+// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
 /*
  * ff7_overrides.c - entry overrides for lifted functions (FFNx replace_function).
  *
@@ -20,7 +21,12 @@
 #define TEXT_HI 0x007B6000u
 #define SHIM_LO 0x7F000000u          /* win32hle synthetic shim VAs (host code) */
 
+/* FF7_GUEST_DYLIB (tools/apply_metal_overlay.sh) */
+#ifndef FF7_GUEST_DYLIB
 uint32_t ff7_override_bits[(TEXT_HI - TEXT_LO + 31u) / 32u];
+#else
+extern uint32_t ff7_override_bits[(TEXT_HI - TEXT_LO + 31u) / 32u];
+#endif
 
 #define MAX_OVERRIDES 4096
 static struct { uint32_t va, target; } g_ovr[MAX_OVERRIDES];   /* open addressing on va */
@@ -89,8 +95,14 @@ int ff7_override_active(uint32_t va) {
  * The lift wraps every direct call as RECOMP_CALL_AT(site, f) (pcrecomp patch 0017): a
  * hooked site (its bit in ff7_callsite_bits) calls the replacement instead of f. As for
  * entry overrides, a native replacement of a callee-pops original pops its N bytes. */
+/* FF7_GUEST_DYLIB (tools/apply_metal_overlay.sh) */
+#ifndef FF7_GUEST_DYLIB
 uint32_t ff7_callsite_bits[(TEXT_HI - TEXT_LO + 31u) / 32u];
 uint32_t ff7_callsite_cur;
+#else
+extern uint32_t ff7_callsite_bits[(TEXT_HI - TEXT_LO + 31u) / 32u];
+extern uint32_t ff7_callsite_cur;
+#endif
 
 #define MAX_CALLSITES 1024
 static struct { uint32_t site, target, orig; } g_cs[MAX_CALLSITES];
@@ -151,7 +163,7 @@ void ff7_run_callsite(void) {
  * FFNx's code patches are lifted as alternatives of the original instructions; the lift
  * picks one by comparing the bytes in memory now (mask 0x00 = an operand read live). */
 int ff7_code_match(uint32_t va, const char *bytes, const char *mask, uint32_t n) {
-    const uint8_t *m = (const uint8_t *)(uintptr_t)va;
+    const uint8_t *m = (const uint8_t *)G2H(va);
     for (uint32_t i = 0; i < n; i++)
         if ((uint8_t)mask[i] && m[i] != (uint8_t)bytes[i]) return 0;
     return 1;

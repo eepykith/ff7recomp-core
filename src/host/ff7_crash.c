@@ -1,3 +1,4 @@
+// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
 /*
  * ff7_crash.c - on a host fault (SIGSEGV/SIGBUS/SIGILL/SIGFPE) or abort (SIGABRT), report where the lifted
  * program was: the faulting address, the lifted function (g_cur_func), the last shim,
@@ -5,6 +6,10 @@
  * safe, which is acceptable for a process that is about to exit.
  */
 #define _GNU_SOURCE
+#if defined(__APPLE__)
+#define _XOPEN_SOURCE 700
+#define _DARWIN_C_SOURCE 1
+#endif
 #include <dlfcn.h>
 #include <signal.h>
 #include <ucontext.h>
@@ -42,7 +47,11 @@ static _Unwind_Reason_Code bt_frame(struct _Unwind_Context *ctx, void *arg) {
 
 __attribute__((weak)) void ff7_interp_dump(void);    /* src/interp/x86_interp.c */
 static void on_fault(int sig, siginfo_t *si, void *uc) {
-#if defined(__aarch64__)
+#if defined(__APPLE__) && defined(__aarch64__)
+    ucontext_t *u = (ucontext_t *)uc;
+    host_where("host pc", (uintptr_t)u->uc_mcontext->__ss.__pc);
+    host_where("host lr", (uintptr_t)u->uc_mcontext->__ss.__lr);
+#elif defined(__aarch64__)
     ucontext_t *u = (ucontext_t *)uc;
     host_where("host pc", (uintptr_t)u->uc_mcontext.pc);
     host_where("host lr", (uintptr_t)u->uc_mcontext.regs[30]);
@@ -144,10 +153,10 @@ static void *memdiff(void *arg) {
     (void)arg;
     static uint8_t prev[MD_HI - MD_LO];
     sleep(10);                       /* started at boot: the exe is mapped a moment later */
-    memcpy(prev, (const void *)(uintptr_t)MD_LO, sizeof prev);
+    memcpy(prev, (const void *)G2H(MD_LO), sizeof prev);
     for (int round = 0;; round++) {
         sleep(2);
-        const uint8_t *cur = (const uint8_t *)(uintptr_t)MD_LO;
+        const uint8_t *cur = (const uint8_t *)G2H(MD_LO);
         int shown = 0;
         for (uint32_t i = 0; i < sizeof prev; i++) {
             uint8_t a = prev[i], b = cur[i];
@@ -170,12 +179,12 @@ static void *memdiff_counters(void *arg) {
     static uint16_t prev[N], start[N];
     static uint8_t ups[N], downs[N];
     sleep(10);
-    memcpy(prev, (const void *)(uintptr_t)MD_LO, sizeof prev);
+    memcpy(prev, (const void *)G2H(MD_LO), sizeof prev);
     memcpy(start, prev, sizeof start);
     for (int round = 0;; round++) {
         for (int k = 0; k < 8; k++) {
             usleep(250000);
-            const uint16_t *cur = (const uint16_t *)(uintptr_t)MD_LO;
+            const uint16_t *cur = (const uint16_t *)G2H(MD_LO);
             for (uint32_t i = 0; i < N; i++) {
                 uint16_t a = prev[i], b = cur[i];
                 if (b > a) ups[i]++; else if (b < a) downs[i]++;
@@ -225,11 +234,11 @@ static void *watch_words(void *arg) {
         for (int i = 0; i < n; i++) {
             uint32_t a = addr[i];
             if (deref[i]) {
-                a = *(volatile uint32_t *)(uintptr_t)a;
+                a = *(volatile uint32_t *)G2H(a);
                 if (a < 0x400000u) { v[i] = 0; continue; }
                 a += off[i];
             }
-            v[i] = *(volatile uint16_t *)(uintptr_t)a;
+            v[i] = *(volatile uint16_t *)G2H(a);
             changed |= v[i] != last[i];
             last[i] = v[i];
         }

@@ -1,3 +1,4 @@
+// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
 /*
  * ff7_msacm.c - the Audio Compression Manager calls FF7 makes: MS-ADPCM -> PCM.
  *
@@ -19,8 +20,8 @@
 #define ACM_STREAMSIZEF_DESTINATION 0x1u
 #define ACMSTREAMHEADER_STATUSF_DONE     0x00010000u
 #define ACMSTREAMHEADER_STATUSF_PREPARED 0x00020000u
-#define W32(p) (*(uint32_t *)(uintptr_t)(p))
-#define W16(p) (*(uint16_t *)(uintptr_t)(p))
+#define W32(p) (*(uint32_t *)G2H((p)))
+#define W16(p) (*(uint16_t *)G2H((p)))
 
 typedef struct adpcm_stream {
     uint16_t channels, block_align, samples_per_block, ncoef;
@@ -100,7 +101,7 @@ static void a_acmStreamOpen(void) {
 
 /* acmStreamSize(has, cbInput, pdwOutputBytes, fdwSize) */
 static void a_acmStreamSize(void) {
-    adpcm_stream *s = (adpcm_stream *)(uintptr_t)A32(0);
+    adpcm_stream *s = (adpcm_stream *)G2H(A32(0));
     uint32_t in = A32(1), pout = A32(2), fl = A32(3);
     if (!s || !pout) RET(MMSYSERR_INVALPARAM, 4);
     uint32_t frame = 2u * s->channels;
@@ -132,12 +133,12 @@ static void a_acmStreamUnprepareHeader(void) {
 
 /* acmStreamConvert(has, pash, fdwConvert) */
 static void a_acmStreamConvert(void) {
-    adpcm_stream *s = (adpcm_stream *)(uintptr_t)A32(0);
+    adpcm_stream *s = (adpcm_stream *)G2H(A32(0));
     uint32_t h = A32(1);
     if (!s || !h) RET(MMSYSERR_INVALPARAM, 3);
-    const uint8_t *in = (const uint8_t *)(uintptr_t)W32(h + 12);
+    const uint8_t *in = (const uint8_t *)G2H(W32(h + 12));
     uint32_t in_len = W32(h + 16);
-    uint8_t *out = (uint8_t *)(uintptr_t)W32(h + 28);
+    uint8_t *out = (uint8_t *)G2H(W32(h + 28));
     uint32_t out_len = W32(h + 32);
     uint32_t frame = 2u * s->channels, used_in = 0, used_out = 0;
     if (s->pcm_passthrough) {
@@ -165,7 +166,7 @@ static void a_acmStreamConvert(void) {
 
 /* acmStreamClose(has, fdwClose) */
 static void a_acmStreamClose(void) {
-    void *s = (void *)(uintptr_t)A32(0);
+    void *s = (void *)G2H(A32(0));
     if (s) guest_free(s);
     RET(MMSYSERR_NOERROR, 2);
 }

@@ -69,13 +69,13 @@ bool ffnx_display_init() {
     g_w = (uint16_t)w; g_h = (uint16_t)h;
     bgfx::renderFrame();                       // single-threaded: render on this thread
     bgfx::Init init;
-    init.type = bgfx::RendererType::Vulkan;
+    init.type = bgfx::RendererType::Metal;
     init.swapChain.nwh = win;
     init.swapChain.width = g_w;
     init.swapChain.height = g_h;
     init.reset = BGFX_RESET_VSYNC;
     if (!bgfx::init(init)) {
-        std::fprintf(stderr, "[display] bgfx::init (Vulkan) failed\n");
+        std::fprintf(stderr, "[display] bgfx::init (Metal) failed\n");
         return false;
     }
     bgfx::setDebug(BGFX_DEBUG_TEXT);
