@@ -1,6 +1,6 @@
 // mod_trim.cpp - Mod Trimmer (GitHub #106): delete, for good, the files of a mod that its chosen
 // options never use, to save storage. Launcher only (Android's libff7launcher.so; the Apple app calls
-// ff7_mod_trim, mod_trim.h); the game never runs it.
+// ff7_mod_trim, mod_trim.h, compiled into the app itself); the game never runs it.
 //
 // A mod.xml lists its folders (ModFolder / Conditional), each active or not by its ActiveWhen. The
 // game reads a mod's files from its active folders only (src/mods/mods.cpp, as 7th Heaven), so a
