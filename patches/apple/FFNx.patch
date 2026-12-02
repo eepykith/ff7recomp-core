@@ -1046,7 +1046,7 @@
  	guest::gfn<void(short)>::from_va((uint32_t)(ff7_externals.world_text_box_window_opening_769A66))(WINDOW_ID);
  }
  
-@@ -785,6 +789,9 @@
+@@ -789,6 +793,9 @@
  }
  
  namespace ffnx_recomp { void step_code(); }   // FF7Recomp: src/ffnx_port/patch_recomp.cpp
@@ -1056,7 +1056,7 @@
  
  void ff7_limit_fps()
  {
-@@ -879,22 +886,58 @@
+@@ -883,22 +890,58 @@
  	double frame_time = game_object->countspersecond / framerate;
  
  #ifdef FFNX_ANDROID
