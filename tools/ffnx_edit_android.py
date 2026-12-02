@@ -1056,6 +1056,42 @@ EDITS = [
      '\t\t\t}\n'
      '#endif\n'
      '\t\t\tif (gamepad.IsPressed(XINPUT_GAMEPAD_LEFT_THUMB)) // L2\n'),
+    # A skipped field movie reads as played to the end (GitHub #107). Field scripts poll the
+    # movie frame (MVIEF) and wait for a frame number: the Shinra showroom TV (blin2_i) waits
+    # for frame 980 with control and the menu off. The engine copies get_movie_frame into the
+    # frame word each field frame, and that is 0 once a movie stops, so a skip before the frame
+    # left the script waiting forever. For a few polls after a skip it reports the movie's last
+    # frame, so every wait reaching for a frame passes in order, then 0 as after a played movie
+    # (scripts that wait for the end, frame 0, go on too). A new movie clears it.
+    ('movies.cpp', 'uint32_t ff7_prepare_movie(char *name, uint32_t loop, ',
+     '#ifdef FFNX_ANDROID\n'
+     'extern uint32_t movie_frames;   // video/movies.cpp\n'
+     'uint32_t ff7r_skipped_movie_polls = 0;   // FF7Recomp: polls left that read a skipped movie as ended (#107)\n'
+     'void ff7r_movie_skipped() { ff7r_skipped_movie_polls = 30; }\n'
+     '#endif\n'
+     'uint32_t ff7_prepare_movie(char *name, uint32_t loop, '),
+    ('movies.cpp',
+     'uint32_t ff7_get_movie_frame()\n{\n\tif(!ff7_externals.movie_object->is_playing) return 0;\n',
+     'uint32_t ff7_get_movie_frame()\n{\n'
+     '#ifdef FFNX_ANDROID\n'
+     '\tif (ff7r_skipped_movie_polls)\n'
+     '\t{\n'
+     '\t\tff7r_skipped_movie_polls--;\n'
+     '\t\treturn (movie_frames && movie_frames < 0x7FFF) ? movie_frames : 0x7FFF;\n'
+     '\t}\n'
+     '#endif\n'
+     '\tif(!ff7_externals.movie_object->is_playing) return 0;\n'),
+    ('movies.cpp', '\tff7_externals.movie_object->loop = loop;\n',
+     '#ifdef FFNX_ANDROID\n'
+     '\tff7r_skipped_movie_polls = 0;   // FF7Recomp: this movie\'s frames are its own (#107)\n'
+     '#endif\n'
+     '\tff7_externals.movie_object->loop = loop;\n'),
+    ('ff7/misc.cpp', '\tif (ff7_externals.movie_object->is_playing)\n\t{\n\t\tff7_externals.movie_object->movie_end = 1;\n',
+     '\tif (ff7_externals.movie_object->is_playing)\n\t{\n\t\tff7_externals.movie_object->movie_end = 1;\n'
+     '#ifdef FFNX_ANDROID\n'
+     '\t\textern void ff7r_movie_skipped();   // FF7Recomp: movies.cpp, field scripts waiting on a frame go on (#107)\n'
+     '\t\tff7r_movie_skipped();\n'
+     '#endif\n'),
     # Pointer cells in game memory read through T** (8 bytes here): 4-byte guest cells.
     ('sfx.cpp', '\tBYTE** sfx_tmp_volume = (BYTE**)(ff7_externals.config_menu_sub + ff7_externals.call_menu_sound_slider_loop_sfx_down + 0xA);',
      '\tgptr<BYTE>* sfx_tmp_volume = (gptr<BYTE>*)(ff7_externals.config_menu_sub + ff7_externals.call_menu_sound_slider_loop_sfx_down + 0xA);   // FF7Recomp: guest cell'),
