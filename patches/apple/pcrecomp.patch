@@ -1,0 +1,373 @@
+--- a/runtime/recomp32/recomp_types.h
++++ b/runtime/recomp32/recomp_types.h
+@@ -56,9 +56,21 @@
+ #else
+ #define RECOMP_X87_DATA __attribute__((weak))
+ #endif
++#ifdef FF7_GUEST_DYLIB   /* tools/apply_metal_overlay.sh */
++extern double  g_st_win[RECOMP_X87_SLOTS];
++#else
+ RECOMP_X87_DATA double  g_st_win[RECOMP_X87_SLOTS];
++#endif
++#ifdef FF7_GUEST_DYLIB   /* tools/apply_metal_overlay.sh */
++extern int64_t g_st_i64_win[RECOMP_X87_SLOTS];
++#else
+ RECOMP_X87_DATA int64_t g_st_i64_win[RECOMP_X87_SLOTS];
++#endif
++#ifdef FF7_GUEST_DYLIB   /* tools/apply_metal_overlay.sh */
++extern int     g_fp_sp;
++#else
+ RECOMP_X87_DATA int     g_fp_sp = RECOMP_X87_SLOTS / 2;
++#endif
+ #define g_st     (g_st_win + g_fp_sp)
+ #define g_st_i64 (g_st_i64_win + g_fp_sp)
+ #else
+@@ -80,7 +92,11 @@
+ #else
+ #define RECOMP_WEAK __attribute__((weak))
+ #endif
++#ifdef FF7_GUEST_DYLIB   /* tools/apply_metal_overlay.sh */
++extern uint32_t g_flag_k, g_flag_a, g_flag_b, g_flag_cf;
++#else
+ RECOMP_WEAK uint32_t g_flag_k, g_flag_a, g_flag_b, g_flag_cf;
++#endif
+ #define RECOMP_FLAGS_OUT() (g_flag_k = _flag_k, g_flag_a = _flag_a, g_flag_b = _flag_b, g_flag_cf = _cf)
+ #define RECOMP_FLAGS_IN()  (_flag_k = g_flag_k, _flag_a = g_flag_a, _flag_b = g_flag_b, _cf = g_flag_cf)
+ 
+@@ -183,6 +199,11 @@
+  * ============================================================ */
+ 
+ extern ptrdiff_t g_mem_base;
++/* FF7_IOS_BASED_MEMORY: guest address <-> host pointer for host code (shims, HLE, FFNx).
++ * g_mem_base is 0 in flat builds, so these are the plain casts there. The based window is
++ * 4 GB aligned (ff7_boot.c), so a host pointer into it truncates to its guest address. */
++#define G2H(va) ((void *)((uint32_t)(va) ? (uintptr_t)(uint32_t)(va) + (uintptr_t)g_mem_base : (uintptr_t)0))
++#define H2G(p)  ((uint32_t)(uintptr_t)(p))
+ 
+ #ifdef RECOMP_FLAT_MEMORY
+ /* Guest VAs ARE host addresses (a 32-bit host mapping each module at its own
+@@ -898,7 +919,11 @@
+     return val;
+ }
+ #else
++#ifdef FF7_GUEST_DYLIB   /* tools/apply_metal_overlay.sh */
++extern int64_t g_st_i64[8];
++#else
+ RECOMP_SHARED_DATA int64_t g_st_i64[8] = {0};
++#endif
+ 
+ static inline void fp_push_impl(double* st, int* top, double val) {
+     /* Shift stack down, push new value */
+@@ -985,8 +1010,16 @@
+  * global-register lifter does not implement most of those instructions; a
+  * host that clears the bits gets the x87 paths instead (The Movies: 16,977
+  * unimplemented SIMD sites against a handful of x87 ones). */
++#ifdef FF7_GUEST_DYLIB   /* tools/apply_metal_overlay.sh */
++extern uint32_t g_cpuid_edx1, g_cpuid_ecx1;
++#else
+ RECOMP_WEAK uint32_t g_cpuid_edx1 = 0xFFFFFFFFu, g_cpuid_ecx1 = 0xFFFFFFFFu;
++#endif
++#ifdef FF7_GUEST_DYLIB   /* tools/apply_metal_overlay.sh */
++extern uint32_t g_cpuid_edx_ext;
++#else
+ RECOMP_WEAK uint32_t g_cpuid_edx_ext = 0xFFFFFFFFu;
++#endif
+ 
+ static inline void CPUID_impl(uint32_t eax_val, uint32_t ebx_val, uint32_t ecx_val, uint32_t edx_val) {
+ #ifdef _MSC_VER
+@@ -1166,8 +1199,16 @@
+  * there. The registers go back to the globals around the hand-over, which is
+  * all a native call does. The counter is global and unsynchronised on purpose:
+  * only the thread holding the machine runs lifted code. */
++#ifdef FF7_GUEST_DYLIB   /* tools/apply_metal_overlay.sh */
++extern void (*recomp_yield_hook)(void);
++#else
+ RECOMP_WEAK void (*recomp_yield_hook)(void);
++#endif
++#ifdef FF7_GUEST_DYLIB   /* tools/apply_metal_overlay.sh */
++extern uint32_t g_backedges;
++#else
+ RECOMP_WEAK uint32_t g_backedges;
++#endif
+ #ifndef RECOMP_YIELD_EVERY
+ #define RECOMP_YIELD_EVERY 0x10000u
+ #endif
+--- a/runtime/win32hle/guest_alloc.c
++++ b/runtime/win32hle/guest_alloc.c
+@@ -1,3 +1,4 @@
++// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
+ /*
+  * guest_alloc.c - memory the guest can address, on any host. See guest_alloc.h.
+  *
+@@ -17,15 +18,24 @@
+ #include <pthread.h>
+ #include <stdint.h>
+ #include <stdio.h>
++#include <execinfo.h>   /* FF7_IOS_GA_DOUBLE_FREE */
+ #include <stdlib.h>
+ #include <string.h>
+ #include "guest_alloc.h"
++#include "recomp_types.h"   /* G2H (FF7_IOS_BASED_MEMORY) */
+ 
+ #if UINTPTR_MAX > 0xffffffffu
+ #include <sys/mman.h>
+ #ifndef MAP_FIXED_NOREPLACE
++#if defined(__APPLE__)
++#define MAP_FIXED_NOREPLACE MAP_FIXED
++#else
+ #define MAP_FIXED_NOREPLACE 0x100000
+ #endif
++#endif
++#if defined(__APPLE__) && !defined(MAP_NORESERVE)
++#define MAP_NORESERVE 0
++#endif
+ #define GA_ARENA 1
+ #endif
+ 
+@@ -50,9 +60,9 @@
+ int guest_alloc_init(uint32_t lo, uint32_t hi) {
+     if (g_arena_hi) return 0;
+ #ifdef GA_ARENA
+-    void *p = mmap((void *)(uintptr_t)lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE,
++    void *p = mmap((void *)G2H(lo), (size_t)(hi - lo), PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+-    if (p == MAP_FAILED || (uintptr_t)p != lo) {
++    if (p == MAP_FAILED || (uintptr_t)p != (uintptr_t)G2H(lo)) {
+         fprintf(stderr, "[guest_alloc] cannot reserve [0x%08X,0x%08X): %s\n", lo, hi, strerror(errno));
+         if (p != MAP_FAILED) munmap(p, (size_t)(hi - lo));
+         return -1;
+@@ -124,7 +134,7 @@
+     uint32_t need = (uint32_t)((n + GA_HDR + GA_ALIGN - 1) & ~(size_t)(GA_ALIGN - 1));
+     uint32_t a = ga_take(need);
+     if (!a) return NULL;
+-    ga_hdr *h = (ga_hdr *)(uintptr_t)a;
++    ga_hdr *h = (ga_hdr *)G2H(a);
+     h->size = need;
+     h->magic = GA_MAGIC;
+     g_live += need;
+@@ -134,9 +144,9 @@
+ }
+ 
+ static ga_hdr *ga_header(void *p) {
+-    uintptr_t a = (uintptr_t)p;
++    uintptr_t a = (uintptr_t)p - (uintptr_t)g_mem_base;   /* FF7_IOS_BASED_MEMORY */
+     if (a < (uintptr_t)g_arena_lo + GA_HDR || a >= g_arena_hi) ga_die("free of a pointer outside the guest arena", (uint32_t)a);
+-    ga_hdr *h = (ga_hdr *)(a - GA_HDR);
++    ga_hdr *h = (ga_hdr *)((uintptr_t)p - GA_HDR);
+     if (h->magic != GA_MAGIC) ga_die("free of a corrupt or foreign guest block", (uint32_t)a);
+     return h;
+ }
+@@ -156,10 +166,31 @@
+     return p;
+ }
+ 
++/* FF7_IOS_GA_DOUBLE_FREE: is this block's header inside a free range? (caller holds the lock) */
++static int ga_is_free(uint32_t a) {
++    for (int i = 0; i < g_free_n; i++)
++        if (a >= g_free[i].addr && a < g_free[i].addr + g_free[i].size) return 1;
++    return 0;
++}
++
+ void guest_free(void *p) {
+     if (!p) return;
+     pthread_mutex_lock(&g_ga_lock);
+     if (!g_arena_hi) { free(p); pthread_mutex_unlock(&g_ga_lock); return; }
++    {   /* FF7_IOS_GA_DOUBLE_FREE: already free -> log and ignore */
++        uintptr_t a = (uintptr_t)p - (uintptr_t)g_mem_base;
++        if (a >= (uintptr_t)g_arena_lo + GA_HDR && a < g_arena_hi) {
++            ga_hdr *f = (ga_hdr *)((uintptr_t)p - GA_HDR);
++            if (f->magic == 0 && ga_is_free((uint32_t)(a - GA_HDR))) {
++                pthread_mutex_unlock(&g_ga_lock);
++                fprintf(stderr, "[guest_alloc] double free of 0x%08X ignored (already free)\n", (uint32_t)a);
++                void *bt[24];
++                int n = backtrace(bt, 24);
++                backtrace_symbols_fd(bt, n, 2);
++                return;
++            }
++        }
++    }
+     ga_hdr *h = ga_header(p);
+     uint32_t a = (uint32_t)(uintptr_t)h, size = h->size;
+     h->magic = 0;
+@@ -214,6 +245,6 @@
+ }
+ 
+ int guest_alloc_is_guest(const void *p) {
+-    uintptr_t a = (uintptr_t)p;
++    uintptr_t a = (uintptr_t)p - (uintptr_t)g_mem_base;   /* FF7_IOS_BASED_MEMORY */
+     return g_arena_hi ? (a >= g_arena_lo && a < g_arena_hi) : (a <= 0xffffffffu);
+ }
+--- a/runtime/win32hle/host_lite.c
++++ b/runtime/win32hle/host_lite.c
+@@ -25,6 +25,8 @@
+ /* ------------------------------------------------------------ register file
+  * recomp_types.h declares these extern; exactly one translation unit defines
+  * them, and for a win32hle host that is here. (Mirrors native32.c.) */
++/* FF7_GUEST_DYLIB (tools/apply_metal_overlay.sh) */
++#ifndef FF7_GUEST_DYLIB
+ uint32_t  g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp;
+ double    g_st[8];
+ int       g_fp_top;
+@@ -37,6 +39,7 @@
+ const char *g_cur_import;
+ uint32_t  g_icall_trace[ICALL_TRACE_SIZE], g_icall_from[ICALL_TRACE_SIZE];
+ uint32_t  g_icall_trace_idx, g_icall_count;
++#endif
+ 
+ int win32hle_trace;
+ 
+@@ -53,7 +56,11 @@
+  * One recursive mutex serialises the (global) register file. A thread holds it
+  * while running lifted code and across hle_call_guest; a shim that calls back
+  * into the guest nests the claim. */
++#if defined(__APPLE__)
++static pthread_mutex_t g_mach = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
++#else
+ static pthread_mutex_t g_mach = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
++#endif
+ 
+ typedef struct {
+     uint32_t eax, ecx, edx, esp, ebx, esi, edi, ebp, fs, cur;
+--- a/runtime/win32hle/kernel32.c
++++ b/runtime/win32hle/kernel32.c
+@@ -1,3 +1,4 @@
++// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
+ /*
+  * kernel32.c - win32hle KERNEL32 subset on libc / POSIX. See win32hle.h for the
+  * shim ABI (args via A32/APTR/ASTR, return via RET/RETP/RETV which pops stdcall
+@@ -51,7 +52,7 @@
+  * host pointer on a 32-bit host); otherwise hand back fresh memory. */
+ static void k_VirtualAlloc(void) {
+     uint32_t addr = A32(0), size = A32(1);
+-    RETP(addr ? (void *)(uintptr_t)addr : guest_calloc(1, size), 4);
++    RETP(addr ? (void *)G2H(addr) : guest_calloc(1, size), 4);
+ }
+ static void k_VirtualFree(void) { RET(1, 3); }
+ 
+--- a/runtime/win32hle/pe_loader.c
++++ b/runtime/win32hle/pe_loader.c
+@@ -1,3 +1,4 @@
++// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
+ /*
+  * pe_loader.c - see pe_loader.h. Maps a 32-bit PE with mmap and binds its IAT
+  * to resolver-provided addresses. No windows.h: that is the point.
+@@ -13,6 +14,7 @@
+ #include <sys/stat.h>
+ #include "pe_format.h"
+ #include "pe_loader.h"
++#include "recomp_types.h"   /* G2H (FF7_IOS_BASED_MEMORY) */
+ 
+ #define PAGE 0x1000u
+ static uint32_t round_up(uint32_t v, uint32_t a) { return (v + a - 1) & ~(a - 1); }
+@@ -35,14 +37,14 @@
+     if (!reloc_rva || !reloc_size || !delta) return;
+     uint32_t off = 0;
+     while (off < reloc_size) {
+-        pe_base_reloc *blk = (pe_base_reloc *)(uintptr_t)(base + reloc_rva + off);
++        pe_base_reloc *blk = (pe_base_reloc *)G2H((base + reloc_rva + off));
+         if (blk->SizeOfBlock < sizeof *blk) break;
+         uint32_t nent = (blk->SizeOfBlock - (uint32_t)sizeof *blk) / 2;
+         uint16_t *ent = (uint16_t *)(blk + 1);
+         for (uint32_t i = 0; i < nent; i++) {
+             uint32_t type = ent[i] >> 12, where = ent[i] & 0x0FFF;
+             if (type == PE_REL_HIGHLOW)
+-                *(uint32_t *)(uintptr_t)(base + blk->VirtualAddress + where) += (uint32_t)delta;
++                *(uint32_t *)G2H((base + blk->VirtualAddress + where)) += (uint32_t)delta;
+             /* type 0 (ABSOLUTE) is padding; others are unused on x86 PE32 */
+         }
+         off += blk->SizeOfBlock;
+@@ -67,19 +69,19 @@
+ 
+     /* Reserve the image's VA range, fixed. On a 32-bit host the VA is a real
+      * host address, so a 1:1 map means every MEM32(va) in lifted code lands. */
+-    void *p = mmap((void *)(uintptr_t)image_base, span, PROT_READ | PROT_WRITE,
++    void *p = mmap((void *)G2H(image_base), span, PROT_READ | PROT_WRITE,
+                    MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+     if (p == MAP_FAILED) { free(file); fprintf(stderr, "[pe] mmap @ 0x%08X failed\n", image_base); return 1; }
+     uint32_t base = (uint32_t)(uintptr_t)p;
+ 
+     /* headers, then each section's raw data (the rest of VirtualSize is the
+      * zero MAP_ANONYMOUS already gave us, i.e. .bss). */
+-    memcpy((void *)(uintptr_t)base, file, opt->SizeOfHeaders);
++    memcpy((void *)G2H(base), file, opt->SizeOfHeaders);
+     pe_section_header *sec = (pe_section_header *)((uint8_t *)&nt->OptionalHeader + nt->FileHeader.SizeOfOptionalHeader);
+     for (int i = 0; i < nt->FileHeader.NumberOfSections; i++) {
+         uint32_t copy = sec[i].SizeOfRawData < sec[i].VirtualSize ? sec[i].SizeOfRawData : sec[i].VirtualSize;
+         if (copy && (size_t)sec[i].PointerToRawData + copy <= flen)
+-            memcpy((void *)(uintptr_t)(base + sec[i].VirtualAddress), file + sec[i].PointerToRawData, copy);
++            memcpy((void *)G2H((base + sec[i].VirtualAddress)), file + sec[i].PointerToRawData, copy);
+     }
+ 
+     if (base != image_base) {
+@@ -101,11 +103,11 @@
+     if (!img->import_rva) return 0;
+     uint32_t base = img->base;
+     int unresolved = 0, bound = 0;
+-    pe_import_descriptor *d = (pe_import_descriptor *)(uintptr_t)(base + img->import_rva);
++    pe_import_descriptor *d = (pe_import_descriptor *)G2H((base + img->import_rva));
+     for (; d->Name; d++) {
+-        const char *dll = (const char *)(uintptr_t)(base + d->Name);
+-        uint32_t *ilt = (uint32_t *)(uintptr_t)(base + (d->OriginalFirstThunk ? d->OriginalFirstThunk : d->FirstThunk));
+-        uint32_t *iat = (uint32_t *)(uintptr_t)(base + d->FirstThunk);
++        const char *dll = (const char *)G2H((base + d->Name));
++        uint32_t *ilt = (uint32_t *)G2H((base + (d->OriginalFirstThunk ? d->OriginalFirstThunk : d->FirstThunk)));
++        uint32_t *iat = (uint32_t *)G2H((base + d->FirstThunk));
+         for (; *ilt; ilt++, iat++) {
+             uint32_t va = 0;
+             if (*ilt & PE_ORDINAL_FLAG) {
+@@ -113,7 +115,7 @@
+                  * resolver to answer by "DLL#N" if it chooses. */
+                 va = 0;
+             } else {
+-                const char *name = (const char *)(uintptr_t)(base + *ilt + 2); /* skip hint word */
++                const char *name = (const char *)G2H((base + *ilt + 2)); /* skip hint word */
+                 va = resolve(name);
+                 if (!va) fprintf(stderr, "[pe] unresolved import %s!%s\n", dll, name);
+             }
+--- a/runtime/win32hle/user32.c
++++ b/runtime/win32hle/user32.c
+@@ -1,3 +1,4 @@
++// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
+ /*
+  * user32.c - win32hle USER32 message core, SDL-free. A Win32 GUI program's
+  * control flow is: register a class, create a window, then pump messages —
+@@ -76,7 +77,7 @@
+ static void u_RegisterClassA(void) {
+     uint32_t wc = A32(0);
+     uint32_t wndproc = MEM32(wc + 4);
+-    const char *name = (const char *)(uintptr_t)MEM32(wc + 36);
++    const char *name = (const char *)G2H(MEM32(wc + 36));
+     if (g_cls_n < MAXW && name) { strncpy(g_cls[g_cls_n].name, name, 63); g_cls[g_cls_n].wndproc = wndproc; g_cls_n++; }
+     RET(1, 1);
+ }
+@@ -85,7 +86,7 @@
+  * hInst, param) - 12 args. Look the class's WndProc up by name, mint an HWND,
+  * and remember the pair so DispatchMessage can find it. */
+ static void u_CreateWindowExA(void) {
+-    const char *cls = (const char *)(uintptr_t)A32(1);
++    const char *cls = (const char *)G2H(A32(1));
+     uint32_t wndproc = cls ? cls_wndproc(cls) : 0;
+     uint32_t hwnd = g_next_hwnd++;
+     if (g_win_n < MAXW) { g_win[g_win_n].hwnd = hwnd; g_win[g_win_n].wndproc = wndproc; g_win_n++; }
+--- a/runtime/win32hle/win32hle.h
++++ b/runtime/win32hle/win32hle.h
+@@ -1,3 +1,4 @@
++// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
+ /*
+  * win32hle: a portable, *implemented* Win32-subset for recomp32 (global-register
+  * model) lifted code. Where native32/ forwards a guest's imports to the real
+@@ -38,11 +39,11 @@
+ /* Stdcall argument access from inside a shim. g_esp -> [ret][arg0][arg1]...,
+  * so argument i (0-based) is at g_esp + 4 + 4*i. */
+ static inline uint32_t hle_a32(int i) {
+-    return *(uint32_t *)(uintptr_t)(g_esp + 4u + 4u * (uint32_t)i);
++    return *(uint32_t *)G2H((g_esp + 4u + 4u * (uint32_t)i));
+ }
+ #define A32(i)   hle_a32(i)                       /* arg i as uint32_t */
+-#define APTR(i)  ((void *)(uintptr_t)hle_a32(i))  /* arg i as a pointer */
+-#define ASTR(i)  ((char *)(uintptr_t)hle_a32(i))  /* arg i as a char*  */
++#define APTR(i)  ((void *)G2H(hle_a32(i)))  /* arg i as a pointer */
++#define ASTR(i)  ((char *)G2H(hle_a32(i)))  /* arg i as a char*  */
+ 
+ /* Return from a stdcall shim: set eax and pop ret + argc args. Every shim ends
+  * in exactly one of these; the argc is the callee's own purge. */

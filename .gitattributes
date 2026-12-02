@@ -3,3 +3,5 @@
 # check them out with CRLF (the bgfx patches then fail to apply on a fresh clone).
 *.patch text eol=lf
 *.sh    text eol=lf
+# The Apple FFNx patch carries FFNx's own mix of CRLF and LF lines: keep it byte for byte.
+patches/apple/FFNx.patch -text

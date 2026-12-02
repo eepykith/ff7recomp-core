@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# The Apple edits to the engine's dependencies (patches/apple/<name>.patch), applied after
+# tools/setup_apple.sh has pinned, patched and transformed them. Safe to run again.
+#   FFNx                Metal renderer choice, guest memory at a base address, surface resize,
+#                       frame pacing and stats, save state file tracking, Darwin portability
+#   pcrecomp            Darwin's mmap flags, guest heap double frees, guest globals for the
+#                       game's separate library
+#   bx, openpsf, highly_experimental, soloud
+#                       headers and includes for clang on Darwin; SoLoud's audio session,
+#                       pause and resume on iOS
+set -euo pipefail
+ROOT="$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
+apply() {   # apply <patch name> <dependency dir>
+  local p="$ROOT/patches/apple/$1.patch" d="$ROOT/external/$2"
+  if git -C "$d" apply --reverse --check "$p" 2>/dev/null; then
+    echo "apple/$1: already applied"
+  else
+    git -C "$d" apply --whitespace=nowarn "$p"
+    echo "apple/$1: applied"
+  fi
+}
+apply FFNx FFNx
+apply pcrecomp pcrecomp
+apply bx bx
+apply highly_experimental deps/highly_experimental
+apply soloud deps/soloud
+apply openpsf deps/openpsf

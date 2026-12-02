@@ -1,0 +1,32 @@
+--- a/src/backend/miniaudio/soloud_miniaudio.cpp
++++ b/src/backend/miniaudio/soloud_miniaudio.cpp
+@@ -50,6 +50,15 @@
+ namespace SoLoud
+ {
+     ma_device gDevice;
++}
++// FF7_IOS_SOLOUD_PAUSE: ff7_platform_set_paused (src/platform/ff7_platform.c)
++extern "C" void ff7_soloud_pause(int paused)
++{
++    if (paused) ma_device_stop(&SoLoud::gDevice);
++    else ma_device_start(&SoLoud::gDevice);
++}
++namespace SoLoud
++{
+ 
+     void soloud_miniaudio_audiomixer(ma_device* pDevice, void* pOutput, const void* pInput, ma_uint32 frameCount)
+     {
+@@ -72,7 +81,12 @@
+         config.dataCallback       = soloud_miniaudio_audiomixer;
+         config.pUserData          = (void *)aSoloud;
+ 
+-        if (ma_device_init(NULL, &config, &gDevice) != MA_SUCCESS)
++        // FF7_IOS_SOLOUD_SESSION (tools/apply_metal_overlay.sh)
++        static ma_context sContext;
++        ma_context_config cc = ma_context_config_init();
++        cc.coreaudio.sessionCategory = ma_ios_session_category_solo_ambient;
++        ma_context* ctx = ma_context_init(NULL, 0, &cc, &sContext) == MA_SUCCESS ? &sContext : NULL;
++        if (ma_device_init(ctx, &config, &gDevice) != MA_SUCCESS)
+         {
+             return UNKNOWN_ERROR;
+         }

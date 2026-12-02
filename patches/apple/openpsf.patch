@@ -1,0 +1,11 @@
+--- a/include/openpsf/openpsf.h
++++ b/include/openpsf/openpsf.h
+@@ -29,7 +29,7 @@
+ 	Debug = 0x8
+ };
+ 
+-PsfFlags operator|(PsfFlags flags, PsfFlags other) noexcept {
++inline PsfFlags operator|(PsfFlags flags, PsfFlags other) noexcept {
+ 	return static_cast<PsfFlags>(static_cast<int>(flags) | static_cast<int>(other));
+ }
+ 

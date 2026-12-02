@@ -1,0 +1,15 @@
+--- a/src/allocator.cpp
++++ b/src/allocator.cpp
+@@ -5,7 +5,11 @@
+ 
+ #include <bx/allocator.h>
+ 
+-#include <malloc.h>
++#if defined(__APPLE__)
++#	include <malloc/malloc.h>
++#else
++#	include <malloc.h>
++#endif
+ 
+ #ifndef BX_CONFIG_ALLOCATOR_NATURAL_ALIGNMENT
+ #	define BX_CONFIG_ALLOCATOR_NATURAL_ALIGNMENT 8

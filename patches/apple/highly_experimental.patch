@@ -1,0 +1,128 @@
+--- a/src/iop.c
++++ b/src/iop.c
+@@ -8,13 +8,13 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\iop.h"
++#include "highly_experimental/iop.h"
+ 
+-#include "highly_experimental\psx.h"
+-#include "highly_experimental\ioptimer.h"
+-#include "highly_experimental\r3000.h"
+-#include "highly_experimental\spu.h"
+-#include "highly_experimental\bios.h"
++#include "highly_experimental/psx.h"
++#include "highly_experimental/ioptimer.h"
++#include "highly_experimental/r3000.h"
++#include "highly_experimental/spu.h"
++#include "highly_experimental/bios.h"
+ 
+ //#include <windows.h>
+ 
+--- a/src/ioptimer.c
++++ b/src/ioptimer.c
+@@ -8,7 +8,7 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\ioptimer.h"
++#include "highly_experimental/ioptimer.h"
+ 
+ /////////////////////////////////////////////////////////////////////////////
+ //
+--- a/src/psx.c
++++ b/src/psx.c
+@@ -8,15 +8,15 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\psx.h"
++#include "highly_experimental/psx.h"
+ 
+-#include "highly_experimental\r3000.h"
+-#include "highly_experimental\iop.h"
+-#include "highly_experimental\spu.h"
+-#include "highly_experimental\bios.h"
+-#include "highly_experimental\ioptimer.h"
+-#include "highly_experimental\spucore.h"
+-#include "highly_experimental\vfs.h"
++#include "highly_experimental/r3000.h"
++#include "highly_experimental/iop.h"
++#include "highly_experimental/spu.h"
++#include "highly_experimental/bios.h"
++#include "highly_experimental/ioptimer.h"
++#include "highly_experimental/spucore.h"
++#include "highly_experimental/vfs.h"
+ 
+ /////////////////////////////////////////////////////////////////////////////
+ //
+--- a/src/r3000.c
++++ b/src/r3000.c
+@@ -8,7 +8,7 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\r3000.h"
++#include "highly_experimental/r3000.h"
+ 
+ /////////////////////////////////////////////////////////////////////////////
+ /*
+--- a/src/r3000asm.c
++++ b/src/r3000asm.c
+@@ -9,7 +9,7 @@
+ #endif
+ 
+ #include <ctype.h>
+-#include "highly_experimental\r3000asm.h"
++#include "highly_experimental/r3000asm.h"
+ 
+ /////////////////////////////////////////////////////////////////////////////
+ 
+--- a/src/r3000dis.c
++++ b/src/r3000dis.c
+@@ -8,7 +8,7 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\r3000dis.h"
++#include "highly_experimental/r3000dis.h"
+ 
+ /////////////////////////////////////////////////////////////////////////////
+ 
+--- a/src/spu.c
++++ b/src/spu.c
+@@ -8,9 +8,9 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\spu.h"
++#include "highly_experimental/spu.h"
+ 
+-#include "highly_experimental\spucore.h"
++#include "highly_experimental/spucore.h"
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+ /*
+--- a/src/spucore.c
++++ b/src/spucore.c
+@@ -8,7 +8,7 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\spucore.h"
++#include "highly_experimental/spucore.h"
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+ /*
+--- a/src/vfs.c
++++ b/src/vfs.c
+@@ -8,7 +8,7 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\vfs.h"
++#include "highly_experimental/vfs.h"
+ 
+ /////////////////////////////////////////////////////////////////////////////
+ //
