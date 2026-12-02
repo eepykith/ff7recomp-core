@@ -285,7 +285,7 @@ void kernel2_restore(void *, const void *data, size_t n) {
     std::memcpy(v, data, sizeof v);
     if (v[0] > 20) return;
     kernel2_section_counter = v[0];
-    for (int i = 0; i < 20; i++) kernel2_sections[i] = (char *)(uintptr_t)v[1 + i];
+    for (int i = 0; i < 20; i++) kernel2_sections[i] = (char *)G2H(v[1 + i]);
 }
 const ff7_savestate_hook g_kernel2_hook = { "ffnx-kernel2", nullptr, kernel2_save, nullptr, kernel2_restore, nullptr };
 
@@ -332,7 +332,7 @@ void files_after_load(void *) {
     if (!g_files_record) {
         // A state made before 1.1.60 has no list. The one file FF7 1.02 keeps open all game is
         // audio.dat: sub_00746DC3 seeks the handle at 0xDE644C before loading a sound.
-        struct ff7_file *f = *(gptr<struct ff7_file> *)(uintptr_t)0xDE644Cu;
+        struct ff7_file *f = *(gptr<struct ff7_file> *)G2H(0xDE644Cu);
         if (f && f->name && f->fd && !f->context.use_lgp)
             g_files_restored.push_back({ (uint32_t)(uintptr_t)(struct lgp_file *)f->fd, std::string(f->name), "rb", 0 });
     }

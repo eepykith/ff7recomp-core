@@ -365,7 +365,7 @@ static int shims_pair(const uint8_t *p, size_t n) {   /* before anything is over
                 memcpy(&s, p + at + 12 + o, 4);
                 int from = shim_index(s);
                 if (from < 0) continue;
-                memcpy(&now, (const void *)(uintptr_t)(va + o), 4);
+                memcpy(&now, (const void *)G2H((va + o)), 4);
                 int to = shim_index(now);
                 if (to < 0 || !hle_name(now)) continue;
                 for (int k = 0; k < SHIM_CAND; k++) {
@@ -402,11 +402,11 @@ static int shims_pair(const uint8_t *p, size_t n) {   /* before anything is over
 static void shims_renumber(uint32_t va, uint32_t size) {
     for (uint32_t a = (va + 3) & ~3u; a + 4 <= va + size; a += 4) {
         uint32_t v;
-        memcpy(&v, (const void *)(uintptr_t)a, 4);
+        memcpy(&v, (const void *)G2H(a), 4);
         int from = shim_index(v);
         if (from < 0 || !g_shim_to[from] || g_shim_to[from] == from) continue;
         v = SHIM_LO + 16u * g_shim_to[from];
-        memcpy((void *)(uintptr_t)a, &v, 4);
+        memcpy((void *)G2H(a), &v, 4);
         g_shim_fixed++;
     }
 }
@@ -433,7 +433,7 @@ static void apply(const uint8_t *p, size_t n) {
         case R_MEM: {
             uint32_t va;
             memcpy(&va, d, 4);
-            memcpy((void *)(uintptr_t)va, d + 4, len - 4);
+            memcpy((void *)G2H(va), d + 4, len - 4);
             if (renumber) shims_renumber(va, len - 4);
             break;
         }

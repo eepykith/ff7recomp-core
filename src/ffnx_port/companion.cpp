@@ -73,7 +73,7 @@ constexpr uint32_t k_field_uc = 0xCC040C;
 // A cutscene: a movie playing, or a field scene running with the player's control taken.
 bool cinematic(int mode) {
     if (ff7_externals.movie_object && ff7_externals.movie_object->is_playing) return true;
-    return mode == MODE_FIELD && *(const volatile uint8_t *)(uintptr_t)k_field_uc != 0;
+    return mode == MODE_FIELD && *(const volatile uint8_t *)G2H(k_field_uc) != 0;
 }
 
 }  // namespace
@@ -269,9 +269,9 @@ void savemap_json(std::string &j, const savemap *sm, bool world) {
     // underwater map has its own coordinates.
     if (world && ff7_externals.world_map_type_E045E8 && *ff7_externals.world_map_type_E045E8 == 0) {
         constexpr uint32_t k_list = 0xE39A00, k_pool = 0xE39BC8, k_obj = 0xC0, k_max = 16;
-        uint32_t e = *(const uint32_t *)(uintptr_t)k_list;
+        uint32_t e = *(const uint32_t *)G2H(k_list);
         for (uint32_t n = 0; n < k_max && e >= k_pool && e < k_pool + k_obj * k_max && (e - k_pool) % k_obj == 0; n++) {
-            const world_event_data &o = *(const world_event_data *)(uintptr_t)e;
+            const world_event_data &o = *(const world_event_data *)G2H(e);
             const char *kind = nullptr;
             switch (o.model_id) {
             case 3: kind = "highwind"; break;
@@ -287,7 +287,7 @@ void savemap_json(std::string &j, const savemap *sm, bool world) {
                 put(kind, (unsigned)o.position.x, (unsigned)o.position.z);
                 shown |= 1u << o.model_id;
             }
-            e = *(const uint32_t *)(uintptr_t)e;         // next_ptr
+            e = *(const uint32_t *)G2H(e);         // next_ptr
         }
     }
     auto pos = [&](unsigned off, const char *kind, unsigned model) {
@@ -430,11 +430,11 @@ std::string build_snapshot() {
             if (a.maxHP <= 0) continue;
             // the scene's enemy types (up to 3, 0xB8 bytes each, name first); the actor's
             // index is its type (1.02 US)
-            std::string name = a.index < 3 ? ff7_name((const char *)(uintptr_t)(k_scene_enemies + 0xB8u * a.index), 32) : "";
+            std::string name = a.index < 3 ? ff7_name((const char *)G2H((k_scene_enemies + 0xB8u * a.index)), 32) : "";
             snprintf(b, sizeof b, "%s{\"slot\":%d,\"name\":\"%s\",\"hp\":%d,\"mhp\":%d,\"lv\":%d,", first ? "" : ",", i - 3,
                      name.c_str(), a.currentHP, a.maxHP, (int)a.level);
             j += b;
-            if (a.index < 3) enemy_details(j, (const uint8_t *)(uintptr_t)(k_scene_enemies + 0xB8u * a.index), a.statusMask);
+            if (a.index < 3) enemy_details(j, (const uint8_t *)G2H((k_scene_enemies + 0xB8u * a.index)), a.statusMask);
             j.back() = '}';
             first = false;
         }

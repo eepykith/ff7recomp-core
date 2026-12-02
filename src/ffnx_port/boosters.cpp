@@ -59,9 +59,9 @@ uint32_t scaled(uint32_t v, int mult, uint32_t cap) {
 }
 
 void spoils_hook() {
-    uint32_t &exp = *reinterpret_cast<uint32_t *>(static_cast<uintptr_t>(k_total_exp));
-    uint32_t &ap = *reinterpret_cast<uint32_t *>(static_cast<uintptr_t>(k_total_ap));
-    uint32_t &gil = *reinterpret_cast<uint32_t *>(static_cast<uintptr_t>(k_total_gil));
+    uint32_t &exp = *reinterpret_cast<uint32_t *>(G2H((k_total_exp)));
+    uint32_t &ap = *reinterpret_cast<uint32_t *>(G2H((k_total_ap)));
+    uint32_t &gil = *reinterpret_cast<uint32_t *>(G2H((k_total_gil)));
     const uint32_t e0 = exp, a0 = ap, g0 = gil;
     // caps: a character's EXP stops at 9,999,999 and a materia's AP at 16,777,215 anyway; the
     // results screen adds the gil without a cap, so the party's stops at the game's 999,999,999
@@ -130,7 +130,7 @@ void read_defaults() {
     }
     std::fclose(f);
     if (g_exp_mult > 1 || g_ap_mult > 1 || g_gil_mult > 1) {
-        const uint8_t *site = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(k_spoils_call));
+        const uint8_t *site = reinterpret_cast<const uint8_t *>(G2H((k_spoils_call)));
         int32_t rel; std::memcpy(&rel, site + 1, 4);
         if (site[0] == 0xE8 && k_spoils_call + 5 + (uint32_t)rel == k_spoils_callee) replace_call(k_spoils_call, &spoils_hook);
         else std::fprintf(stderr, "[boosters] battle spoils code changed (a mod?): gil/EXP/AP boosters off\n");
@@ -233,13 +233,13 @@ static void esui_help_box_frame() {
         0xC6, 0x05, 0xEB, 0xD0, 0x91, 0x00, 0x02, 0x83, 0x3D, 0x3D, 0x4B, 0x91, 0x00, 0x01 };
     static int present = -1;
     if (present < 0) {
-        present = !std::memcmp((const void *)(uintptr_t)0x913FC0, k_reels_hide, sizeof k_reels_hide);
+        present = !std::memcmp((const void *)G2H(0x913FC0), k_reels_hide, sizeof k_reels_hide);
         if (present) std::fprintf(stderr, "[mods] Enhanced Stock UI reels code found: help box put back after the reels\n");
     }
     // the flag is a byte: ESUI's per-frame code starts right after it, at 0x914B3F (as a dword,
     // which is how the reels code compares it with 1, it is never 1)
-    if (!present || *(const uint8_t *)(uintptr_t)0x914B3D != 0) return;
-    volatile uint8_t *help_box = (volatile uint8_t *)(uintptr_t)0x91D0EB;
+    if (!present || *(const uint8_t *)G2H(0x914B3D) != 0) return;
+    volatile uint8_t *help_box = (volatile uint8_t *)G2H(0x91D0EB);
     if (*help_box == 2) *help_box = 1;
 }
 
@@ -313,14 +313,14 @@ extern "C" void ff7_boosters_frame() {
         // after the first Limit (#44). Set the value itself, as Cait Sith's Fury Brand does
         // (0x5DD148), and let the game fill the gauge and make the Limit ready.
         if (rec[1] > 0) {
-            uint16_t *limit = (uint16_t *)(uintptr_t)(k_limit + k_limit_stride * slot);
+            uint16_t *limit = (uint16_t *)G2H((k_limit + k_limit_stride * slot));
             limit[0] = 0xFF;   // 0x9A8DC0: the value
             limit[1] = 0xFF;   // 0x9A8DC2: what the gauge rises to
         }
     }
     // the party's "Limit ready" bits (0x4375CE sets 1 << slot), logged when they change
     static uint16_t ready_seen = 0xFFFF;
-    const uint16_t ready = *(const uint16_t *)(uintptr_t)k_limit_ready;
+    const uint16_t ready = *(const uint16_t *)G2H(k_limit_ready);
     if (ready != ready_seen) {
         std::fprintf(stderr, "[boosters] Limit ready bits %#x\n", ready);
         ready_seen = ready;

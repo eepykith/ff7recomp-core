@@ -1,3 +1,7 @@
+// FF7_IOS_BASED_MEMORY: guest addresses go through G2H (tools/based_memory_port.py)
+extern "C" {
+#include "recomp_types.h"
+}
 // battle_menu.cpp - the touch battle menu on the bottom screen (CompanionView "bm").
 //
 // The game's battle menu, read from its own memory (1.02 US), so mods that change commands,
@@ -44,7 +48,7 @@ constexpr uint32_t k_cur = 0xDC20A0, k_cur_stride = 0x700;
 constexpr uint32_t k_items = 0x9AC354;
 constexpr uint32_t k_tgt_actor = 0xDC3C9C, k_tgt_mode = 0xDC3C90, k_tgt_mask = 0xDC3C60;
 
-template <class T> T rd(uint32_t a) { T v; std::memcpy(&v, (const void *)(uintptr_t)a, sizeof v); return v; }
+template <class T> T rd(uint32_t a) { T v; std::memcpy(&v, (const void *)G2H(a), sizeof v); return v; }
 
 // FF7 text to JSON-safe ASCII (control bytes dropped)
 std::string ff7_text(const char *s, size_t n) {
