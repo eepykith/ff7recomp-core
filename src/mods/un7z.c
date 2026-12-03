@@ -36,6 +36,11 @@ static const ISzAlloc g_alloc = { SzAlloc, SzFree };
 static volatile int g_cancel;
 static volatile UInt64 g_done, g_total;   /* unpacked bytes so far / in all (progress) */
 void ff7_un7z_cancel(void) { g_cancel = 1; }
+/* The free space the caller knows the system will give (iOS: the "important usage" capacity,
+ * which counts space iOS frees on demand, as Settings shows it; statvfs counts only space free
+ * now and refused a 17.6 GB mod with 160 GB available). 0: ask statvfs. */
+static volatile UInt64 g_free_hint;
+void ff7_un7z_set_free_bytes(unsigned long long bytes) { g_free_hint = bytes; }
 void ff7_un7z_progress(unsigned long long *done, unsigned long long *total) { *done = g_done; *total = g_total; }
 #define SZ_CANCELLED 1000
 static const ISzAlloc g_alloc_temp = { SzAllocTemp, SzFreeTemp };
@@ -258,8 +263,8 @@ int ff7_un7z(const char *archive, const char *outdir, char *err, size_t errlen) 
         g_done = 0;
         g_total = total;
         struct statvfs st;
-        if (statvfs(outdir, &st) == 0) {
-            UInt64 freeb = (UInt64)st.f_bavail * st.f_frsize;
+        if (g_free_hint || statvfs(outdir, &st) == 0) {
+            UInt64 freeb = g_free_hint ? g_free_hint : (UInt64)st.f_bavail * st.f_frsize;
             if (freeb < total + (64u << 20)) {
                 char d[160];
                 snprintf(d, sizeof d, "this mod unpacks to %.1f GB, %.1f GB free", total / 1073741824.0, freeb / 1073741824.0);
