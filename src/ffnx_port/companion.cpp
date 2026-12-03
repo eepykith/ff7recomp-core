@@ -425,9 +425,14 @@ std::string build_snapshot() {
         const battle_ai_context *ctx = ff7_externals.battle_context;
         first = true;
         for (int i = 4; i < 10; i++) {
+            // enemyActorsMask is every enemy the formation loaded, including ones not on the
+            // screen: hidden until a script brings them in, and the defeated. Only those shown
+            // (actor flag 0x01, the formation's "visible") with HP left match the battle screen.
+            // allActorsMask is no guide: when a script swaps one enemy for another, it can lag a
+            // whole turn behind.
             if (!(ctx->enemyActorsMask & (1u << i))) continue;
             const battle_actor_vars &a = ctx->actor_vars[i];
-            if (a.maxHP <= 0) continue;
+            if (a.maxHP <= 0 || a.currentHP <= 0 || !(a.stateFlags & 0x01)) continue;
             // the scene's enemy types (up to 3, 0xB8 bytes each, name first); the actor's
             // index is its type (1.02 US)
             std::string name = a.index < 3 ? ff7_name((const char *)G2H((k_scene_enemies + 0xB8u * a.index)), 32) : "";
