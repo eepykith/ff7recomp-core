@@ -125,11 +125,26 @@ static int mkparent(const char *file) {
     return mkdirs(buf);
 }
 
+/* A full disk is waited out: iOS frees space it holds for caches and offloaded files as an app
+ * needs it, but more slowly than a mod unpacks (SYW Unified Fields Textures, 17.6 GB: 11.5 GB
+ * free when it began, 137 GB usable). Up to 3 minutes without progress, then it fails. */
 static int write_all(int fd, const Byte *p, size_t n) {
+    unsigned waited_ms = 0, nap_ms = 250;
     while (n) {
         ssize_t w = write(fd, p, n > (1u << 24) ? (1u << 24) : n);
-        if (w <= 0) { if (w < 0 && errno == EINTR) continue; return -1; }
+        if (w <= 0) {
+            if (w < 0 && errno == EINTR) continue;
+            if (w < 0 && (errno == ENOSPC || errno == EDQUOT) && waited_ms < 180000 && !g_cancel) {
+                usleep(nap_ms * 1000);
+                waited_ms += nap_ms;
+                if (nap_ms < 2000) nap_ms *= 2;
+                continue;
+            }
+            return -1;
+        }
         p += w; n -= (size_t)w;
+        waited_ms = 0;
+        nap_ms = 250;
     }
     return 0;
 }
