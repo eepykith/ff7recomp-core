@@ -1,0 +1,31 @@
+diff --git a/src/renderer_mtl.cpp b/src/renderer_mtl.cpp
+index 6377b4f..41d15a3 100644
+--- a/src/renderer_mtl.cpp
++++ b/src/renderer_mtl.cpp
+@@ -18,6 +18,13 @@
+ #include <bx/macros.h>
+ #include <bx/pixelformat.h>
+ 
++// FF7Recomp: called at flip with the present command buffer (id<MTLCommandBuffer>) and the
++// swap chain's drawable texture (id<MTLTexture>), before the drawable is presented. The iOS
++// app reads the finished frame there (a small blurred copy for its screen glow/reflection)
++// without making the game's layer non-opaque. Weak: the app's own definition wins; other
++// builds keep this null one.
++extern "C" __attribute__((weak)) void (*ff7_mtl_present_hook)(void* _commandBuffer, void* _texture) = NULL;
++
+ #if BX_PLATFORM_OSX
+ #	include <IOKit/IOKitLib.h>
+ #endif // BX_PLATFORM_OSX
+@@ -2046,6 +2053,12 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
+ 				if (NULL != frameBuffer.m_swapChain
+ 				&&  frameBuffer.m_swapChain->m_drawableTexture)
+ 				{
++					if (NULL != ff7_mtl_present_hook
++					&&  NULL != frameBuffer.m_swapChain->m_drawable)
++					{
++						ff7_mtl_present_hook(presentCommandBuffer, frameBuffer.m_swapChain->m_drawableTexture);
++					}
++
+ 					MTL_RELEASE_I(frameBuffer.m_swapChain->m_drawableTexture);
+ 
+ 					if (NULL != frameBuffer.m_swapChain->m_drawable)
