@@ -113,9 +113,14 @@ bool list_block(int st, uint32_t *block) {
 // ---- steering ---------------------------------------------------------------------------
 constexpr unsigned short PAD_UP = 0x0001, PAD_DOWN = 0x0002, PAD_LEFT = 0x0004, PAD_RIGHT = 0x0008;
 constexpr unsigned short PAD_OK = 0x2000, PAD_CANCEL = 0x1000;
-constexpr int k_hold = 4, k_gap = 7, k_max_steps = 90;   // 90 steps of 11 frames: ~16 s at most
+// A press is held up to k_hold frames, then released for k_gap before the next step. As soon as
+// the press shows (the window, the slot, a cursor or the hand moved) it is let go, and the gap
+// is only k_gap_moved: the release the game needs to see the next press as new. So a step takes
+// about 3 frames when the game takes it straight away, and 11 when it doesn't.
+constexpr int k_hold = 4, k_gap = 7, k_gap_moved = 2, k_max_steps = 90;   // ~16 s at most
 // The game ignores presses while an attack plays, so the last press (OK or Cancel) is checked:
-// if the window hasn't changed k_settle frames later it is pressed again, for about 4 seconds.
+// it is done once the window changes; if it hasn't k_settle frames later it is pressed again,
+// for about 4 seconds.
 constexpr int k_settle = 20, k_final_tries = 12;
 
 enum Goal { G_NONE, G_CMD, G_CHANGE, G_DEFEND, G_LIST, G_TARGET, G_BACK };
@@ -129,10 +134,30 @@ struct Steer {
     int fin_st = 0, fin_slot = 0, fin_tries = 0;
     int target_last = -1, target_prev = -1, target_loop = 0, same = 0, turns = 0;
     unsigned short dir = 0;
+    uint32_t sig = 0;          // the menu as it was when the held press began
+    bool moved = false;        // the held press showed before its hold ran out
 } g;
+
+// what a press can change: the window, whose turn, the cursors of the commands and of the open
+// list, and the target hand
+uint32_t menu_sig() {
+    const int st = rd<int16_t>(k_state);
+    const int slot = rd<uint8_t>(k_slot);
+    uint32_t h = (uint32_t)(uint16_t)st * 31u + (uint32_t)slot;
+    if (st >= 0 && slot < 3) {
+        const uint32_t b = k_cur + k_cur_stride * (uint32_t)slot;
+        auto mix = [&](uint32_t v) { h = h * 16777619u ^ v; };
+        mix(rd<uint32_t>(b)); mix(rd<uint32_t>(b + 4));
+        uint32_t block;
+        if (list_block(st, &block)) { mix(rd<uint32_t>(b + block)); mix(rd<uint32_t>(b + block + 4)); mix(rd<uint32_t>(b + block + 0x14)); }
+        if (st == 0) mix(rd<uint8_t>(k_tgt_actor));
+    }
+    return h;
+}
 
 void press(unsigned short b, bool fin) {
     ff7_platform_pad_inject(b); g.phase = 1; g.timer = k_hold; g.final_press = fin;
+    g.sig = menu_sig(); g.moved = false;
     if (fin) { g.fin_st = rd<int16_t>(k_state); g.fin_slot = rd<uint8_t>(k_slot); }
 }
 
@@ -238,20 +263,19 @@ extern "C" void ff7_bm_tick() {
     Steer &s = g;
     if (s.goal == G_NONE) return;
     if (s.phase == 1) {                       // holding a button
-        if (--s.timer > 0) return;
+        s.moved = menu_sig() != s.sig;
+        if (--s.timer > 0 && !s.moved) return;
         ff7_platform_pad_inject(0);
         if (s.final_press) { s.phase = 3; s.timer = k_settle; return; }
-        s.phase = 2; s.timer = k_gap;
+        s.phase = 2; s.timer = s.moved ? k_gap_moved : k_gap;
         return;
     }
     if (s.phase == 2 && --s.timer > 0) return;
     if (s.phase == 3) {                       // after the last press: did the game take it?
+        const bool taken = rd<int16_t>(k_state) != s.fin_st || rd<uint8_t>(k_slot) != s.fin_slot;
+        if (taken || ++s.fin_tries > k_final_tries * k_settle) { s.goal = G_NONE; return; }
         if (--s.timer > 0) return;
-        if (rd<int16_t>(k_state) != s.fin_st || rd<uint8_t>(k_slot) != s.fin_slot || ++s.fin_tries > k_final_tries) {
-            s.goal = G_NONE;
-            return;
-        }
-        ffnx_info("battle menu: the game ignored the press (an attack playing?), pressing again (%d)\n", s.fin_tries);
+        ffnx_info("battle menu: the game ignored the press (an attack playing?), pressing again (%d)\n", s.fin_tries / k_settle);
     }
     s.phase = 0;
     struct game_mode *m = getmode_cached();
