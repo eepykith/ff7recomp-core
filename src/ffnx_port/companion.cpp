@@ -469,10 +469,13 @@ extern "C" void ff7_companion_frame() {
     case 3: ff7_savestate_request(1, "current"); break;
     default: break;
     }
-    // a fresh snapshot ten times a second is plenty for the panels
+    // a fresh snapshot ten times a second is plenty for the panels; twenty in battle, so the
+    // touch battle menu follows the game's cursor closely
     static auto last = std::chrono::steady_clock::time_point{};
     const auto now = std::chrono::steady_clock::now();
-    if (now - last < std::chrono::milliseconds(100)) return;
+    struct game_mode *gm = getmode_cached();
+    const bool battle = gm && gm->driver_mode == MODE_BATTLE;
+    if (now - last < std::chrono::milliseconds(battle ? 50 : 100)) return;
     last = now;
     std::string snap = build_snapshot();
     std::lock_guard<std::mutex> lk(g_snap_lock);
