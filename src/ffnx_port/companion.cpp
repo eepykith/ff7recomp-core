@@ -22,6 +22,7 @@ extern "C" {
 #include "globals.h"
 #include "gamehacks.h"
 #include "log.h"
+#include "ff7_text_utf8.h"
 #include <algorithm>
 #include "ff7.h"
 #include "ff7_savestate.h"
@@ -37,19 +38,8 @@ std::atomic<int> g_command{0};
 std::mutex g_snap_lock;
 std::string g_snap = "{\"ready\":0}";
 
-// FF7 text (ASCII shifted down by 0x20; 0xFF ends it) to JSON-safe ASCII.
-std::string ff7_name(const char *s, size_t n) {
-    std::string out;
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)s[i];
-        if (c == 0xFF) break;
-        if (c > 0x5E) continue;
-        char a = (char)(c + 0x20);
-        if (a == '"' || a == '\\') continue;
-        out += a;
-    }
-    return out;
-}
+// FF7 text to JSON-safe UTF-8 (accented letters kept, #111; control bytes dropped).
+std::string ff7_name(const char *s, size_t n) { return ff7text::to_utf8(s, n); }
 
 const char *mode_name(int m) {
     switch (m) {

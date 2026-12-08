@@ -35,6 +35,7 @@ extern "C" {
 #include "globals.h"
 #include "ff7.h"
 #include "log.h"
+#include "ff7_text_utf8.h"
 
 extern char *kernel2_sections[20];
 extern uint32_t kernel2_section_counter;
@@ -50,19 +51,8 @@ constexpr uint32_t k_tgt_actor = 0xDC3C9C, k_tgt_mode = 0xDC3C90, k_tgt_mask = 0
 
 template <class T> T rd(uint32_t a) { T v; std::memcpy(&v, (const void *)G2H(a), sizeof v); return v; }
 
-// FF7 text to JSON-safe ASCII (control bytes dropped)
-std::string ff7_text(const char *s, size_t n) {
-    std::string out;
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)s[i];
-        if (c == 0xFF) break;
-        if (c > 0x5E) continue;
-        char a = (char)(c + 0x20);
-        if (a == '"' || a == '\\') continue;
-        out += a;
-    }
-    return out;
-}
+// FF7 text to JSON-safe UTF-8 (accented letters kept, #111; control bytes dropped)
+std::string ff7_text(const char *s, size_t n) { return ff7text::to_utf8(s, n); }
 
 // kernel2 text: 8 command names, 9 attack names (spells, summons 0x38+, E.Skill 0x48+,
 // Limits 0x80+), 10.. item, weapon, armor, accessory names

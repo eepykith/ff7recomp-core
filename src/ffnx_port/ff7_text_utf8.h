@@ -1,0 +1,46 @@
+// FF7 text bytes to UTF-8, for the panels on the second screen and the save-state slot lists.
+// 0x00..0x5E are ASCII shifted down by 0x20; 0x60..0xBF are the font's accented letters and
+// symbols (the same table GameFont.java draws them from, #111: translations such as Spanish
+// use them, "Poción"); 0xFF ends the text, other codes (control codes, names) are left out.
+#pragma once
+
+#include <string>
+#include <cstddef>
+
+namespace ff7text {
+
+// 0x60.. as UTF-8; "" where the font has no glyph. Keep in step with GameFont.HIGH.
+inline const char *high(unsigned char c) {
+    static const char *const t[0x60] = {
+        "Ä", "Á", "Ç", "É", "Ñ", "Ö", "Ü", "á", "à", "â", "ä", "ã", "å", "ç", "é", "è",   // 0x60
+        "ê", "ë", "í", "ì", "î", "ï", "ñ", "ó", "ò", "ô", "ö", "õ", "ú", "ù", "û", "ü",   // 0x70
+        "",  "°", "¢", "£", "Ù", "Û", "¶", "ß", "®", "©", "™", "´", "¨", "≠", "Æ", "Ø",   // 0x80
+        "∞", "±", "≤", "≥", "¥", "µ", "∂", "Σ", "Π", "π", "",  "ª", "º", "Ω", "æ", "ø",   // 0x90
+        "¿", "¡", "¬", "√", "ƒ", "≈", "∆", "«", "»", "…", "",  "À", "Ã", "Õ", "Œ", "œ",   // 0xA0
+        "–", "—", "“", "”", "‘", "’", "÷", "◊", "ÿ", "Ÿ", "",  "",  "‹", "›", "",  "",    // 0xB0
+    };
+    return c >= 0x60 && c < 0xC0 ? t[c - 0x60] : "";
+}
+
+// Appends s (at most n bytes, up to 0xFF) as UTF-8. json drops '"' and '\\'.
+inline void append(std::string &out, const char *s, size_t n, bool json) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == 0xFF) break;
+        if (c <= 0x5E) {
+            char a = (char)(c + 0x20);
+            if (json && (a == '"' || a == '\\')) continue;
+            out += a;
+        } else {
+            out += high(c);
+        }
+    }
+}
+
+inline std::string to_utf8(const char *s, size_t n, bool json = true) {
+    std::string out;
+    append(out, s, n, json);
+    return out;
+}
+
+}  // namespace ff7text
