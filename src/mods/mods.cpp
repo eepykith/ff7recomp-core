@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <ctime>
 #include <functional>
@@ -870,6 +871,161 @@ std::vector<uint32_t> override_frames(const Override &o, bool field, AnimCache &
 
 // Leave out every mod animation that is the file below it with in-between frames (see above).
 // `game`: the game folder (data/field/char.lgp, data/battle/battle.lgp, data/battle/magic.lgp).
+// ---- Field scripts made from an older release of the game (GitHub #115) ----
+// A mod's field script (flevel.lgp/<field>.chunk.1) replaces the whole script section. Enhanced
+// Stock UI restyles the dialog boxes of every field that way, from the scripts of the older PC
+// release; the 2026 Steam release added scripts to some fields (lastmap, before Bizarro Sephiroth:
+// ~20 of them -- Cloud's, the party's, HEN's and MESS's -- which hide background parts), and with
+// the old copy those fields showed grey tiles. New Threat ships the same old copy. A mod script
+// that has the game's entities, lacks scripts the game has, and adds none of its own is such a
+// copy: it is left out for that field, and the game's own script is used. A mod that adds scripts
+// (a gameplay change) is never left out.
+
+// The first `want` bytes of one override (read in place, or unpacked whole).
+bool read_head(const Override &o, size_t want, std::vector<uint8_t> &out) {
+    const Mod &m = *g.mods[o.mod];
+    out.clear();
+    if (m.iro) {
+        const IroArchive::Entry *e = m.iro->find(o.file);
+        if (!e) return false;
+        if ((e->flags & 0xFu) == 0) {
+            const size_t n = std::min<size_t>(want, e->length);
+            out.resize(n);
+            return m.iro->read_stored(*e, 0, out.data(), n);
+        }
+        if (!m.iro->read(o.file, out)) return false;
+        if (out.size() > want) out.resize(want);
+        return true;
+    }
+    std::FILE *f = std::fopen(o.file.c_str(), "rb");
+    if (!f) return false;
+    out.resize(want);
+    const size_t n = std::fread(out.data(), 1, want, f);
+    std::fclose(f);
+    out.resize(n);
+    return n > 0;
+}
+
+// FF7's LZS, stopping after `want` bytes of output.
+std::vector<uint8_t> lzs_head(const uint8_t *src, size_t n, size_t want) {
+    std::vector<uint8_t> out;
+    uint8_t win[4096] = {};
+    unsigned r = 0xFEE;
+    size_t i = 0;
+    while (i < n && out.size() < want) {
+        const uint8_t flags = src[i++];
+        for (int b = 0; b < 8 && i < n && out.size() < want; b++) {
+            if (flags & (1 << b)) {
+                const uint8_t c = src[i++];
+                out.push_back(c); win[r] = c; r = (r + 1) & 0xFFF;
+            } else {
+                if (i + 1 >= n) { i = n; break; }
+                const unsigned lo = src[i], hi = src[i + 1];
+                i += 2;
+                const unsigned off = lo | ((hi & 0xF0) << 4), len = (hi & 0xF) + 3;
+                for (unsigned k = 0; k < len; k++) {
+                    const uint8_t c = win[(off + k) & 0xFFF];
+                    out.push_back(c); win[r] = c; r = (r + 1) & 0xFFF;
+                }
+            }
+        }
+    }
+    return out;
+}
+
+// A script section's entities and, per entity, the length of each of its 32 scripts (0 = not
+// there: a slot that repeats the previous offset). false if s is too short for its tables.
+struct ScriptShape { std::vector<std::string> names; std::vector<std::array<uint32_t, 32>> len; };
+bool script_shape(const uint8_t *s, size_t n, ScriptShape &sh) {
+    if (n < 32) return false;
+    const unsigned ne = s[2];
+    uint16_t str_off, nakao;
+    std::memcpy(&str_off, s + 4, 2);
+    std::memcpy(&nakao, s + 6, 2);
+    const size_t tab = 32 + 8 * (size_t)ne + 4 * (size_t)nakao;
+    if (ne == 0 || tab + 64 * (size_t)ne > n) return false;
+    std::vector<uint16_t> all;
+    std::vector<std::array<uint16_t, 32>> offs(ne);
+    for (unsigned e = 0; e < ne; e++) {
+        sh.names.emplace_back((const char *)s + 32 + 8 * e, strnlen((const char *)s + 32 + 8 * e, 8));
+        std::memcpy(offs[e].data(), s + tab + 64 * e, 64);
+        for (uint16_t o : offs[e]) all.push_back(o);
+    }
+    all.push_back(str_off);
+    std::sort(all.begin(), all.end());
+    for (unsigned e = 0; e < ne; e++) {
+        std::array<uint32_t, 32> l{};
+        for (int k = 0; k < 32; k++) {
+            if (k > 0 && offs[e][k] == offs[e][k - 1]) continue;
+            auto nx = std::upper_bound(all.begin(), all.end(), offs[e][k]);
+            l[k] = nx == all.end() ? 0 : (uint32_t)(*nx - offs[e][k]);
+        }
+        sh.len.push_back(l);
+    }
+    return true;
+}
+
+void drop_outdated_field_scripts(const std::string &game) {
+    Lgp flevel;
+    bool tried = false, have = false;
+    std::map<int, int> dropped, older;                // mod -> fields
+    for (auto &kv : g.map) {
+        std::string k = kv.first;
+        if (k.compare(0, 7, "direct/") == 0) k = k.substr(7);
+        if (k.compare(0, 11, "flevel.lgp/") != 0 || k.size() < 20 || k.compare(k.size() - 8, 8, ".chunk.1") != 0) continue;
+        const std::string field = k.substr(11, k.size() - 19);
+        if (field.find('/') != std::string::npos) continue;
+        if (!tried) { tried = true; have = flevel.open(join(game, "data/field/flevel.lgp")); }
+        if (!have) return;
+        // the game's own script section: its LZS-packed field file, unpacked up to the tables
+        ByteReader rd;
+        uint64_t size = 0;
+        if (!flevel.entry(field, rd, size) || size < 8) continue;
+        std::vector<uint8_t> packed((size_t)std::min<uint64_t>(size - 4, 48 * 1024));
+        if (!rd(4, packed.data(), packed.size())) continue;
+        std::vector<uint8_t> own = lzs_head(packed.data(), packed.size(), 32 * 1024);
+        if (own.size() < 46) continue;
+        uint32_t s0;
+        std::memcpy(&s0, own.data() + 6, 4);
+        if ((size_t)s0 + 4 >= own.size()) continue;
+        ScriptShape mine;
+        if (!script_shape(own.data() + s0 + 4, own.size() - s0 - 4, mine)) continue;
+        std::vector<Override> &chain = kv.second;
+        for (size_t i = chain.size(); i-- > 0;) {
+            std::vector<uint8_t> head;
+            ScriptShape theirs;
+            if (!read_head(chain[i], 32 * 1024, head) || !script_shape(head.data(), head.size(), theirs)) continue;
+            if (theirs.names != mine.names) continue;  // other entities: not a copy of the game's script
+            int missing = 0, extra = 0;
+            for (size_t e = 0; e < mine.names.size(); e++)
+                for (int s = 0; s < 32; s++) {
+                    const bool a = mine.len[e][s] > 1, b = theirs.len[e][s] > 1;   // 1 byte: an empty script (RET)
+                    missing += a && !b;
+                    extra += b && !a;
+                }
+            if (missing == 0 || extra != 0) continue;
+            // Many fields gained small scripts in the 2026 release (a 7-byte one per party member,
+            // short waits) with no visible change from the old copy; only fields known to break with
+            // it are taken from the game (364 of ESUI's 704 scripts are such copies: all kept but these).
+            static const char *const k_broken[] = { "lastmap" };   // #115: grey tiles before Bizarro Sephiroth
+            bool broken = false;
+            for (const char *b2 : k_broken) broken |= field == b2;
+            if (!broken) { older[chain[i].mod]++; continue; }
+            dropped[chain[i].mod]++;
+            std::fprintf(stderr, "[mods] %s: field script %s lacks %d script(s) of this release's: the game's own used\n",
+                         g.mods[chain[i].mod]->name.c_str(), field.c_str(), missing);
+            chain.erase(chain.begin() + (long)i);
+        }
+    }
+    for (auto it = g.map.begin(); it != g.map.end();) it = it->second.empty() ? g.map.erase(it) : std::next(it);
+    for (const auto &d : dropped)
+        std::fprintf(stderr, "[mods] %s: %d field script(s) made from an older release of the game left out\n",
+                     g.mods[d.first]->name.c_str(), d.second);
+    for (const auto &d : older)
+        std::fprintf(stderr, "[mods] %s: %d field script(s) made from an older release of the game (kept)\n",
+                     g.mods[d.first]->name.c_str(), d.second);
+}
+
 void drop_interpolated_animations(const std::string &game, const std::string &cache_file) {
     AnimCache ac;
     ac.load(cache_file);
@@ -1251,6 +1407,7 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
     g.map.erase("mod.xml");
     const auto t_listed = std::chrono::steady_clock::now();
     drop_interpolated_animations(join(base, "../game"), join(base, "../modanims.bin"));
+    drop_outdated_field_scripts(join(base, "../game"));   // #115
     const auto t_end = std::chrono::steady_clock::now();
     auto ms = [](auto d) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); };
     std::fprintf(stderr, "[mods] %zu mod(s), %zu game paths replaced (file lists %lld ms, animations %lld ms)\n",
@@ -1397,6 +1554,8 @@ extern "C" unsigned ff7_mods_count(void) {
     return (unsigned)g.map.size();
 }
 
+static thread_local unsigned g_redirect_skip = 0;   // ff7_mods_redirect_nth
+
 extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned n) {
     if (!rel_in || !n) return nullptr;
     std::lock_guard<std::mutex> lk(g.lock);
@@ -1420,9 +1579,11 @@ extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned
         auto it = g.map.find(rel.substr(p.size()));
         if (it == g.map.end()) continue;
         // VFile.MapFile: the first override whose folder is active for this file wins.
+        // (ff7_mods_redirect_nth: the nth active one, for a caller that needs the one below.)
         const std::string key = rel.substr(p.size());
         const Override *pick = nullptr;
-        for (const Override &c : it->second) if (cond_active(c.cond, key)) { pick = &c; break; }
+        unsigned skip = g_redirect_skip;
+        for (const Override &c : it->second) if (cond_active(c.cond, key)) { if (skip) { skip--; continue; } pick = &c; break; }
         if (!pick) continue;
         const Override &o = *pick;
         const Mod &m = *g.mods[o.mod];
@@ -1432,4 +1593,13 @@ extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned
         return buf;
     }
     return nullptr;
+}
+
+// The nth mod's copy of a game file (0 = the one ff7_mods_redirect gives), for FFNx's field chunk
+// loader: a model list that is too short for the scripts falls back to the next mod's (#122).
+extern "C" const char *ff7_mods_redirect_nth(const char *rel, unsigned nth, char *buf, unsigned n) {
+    g_redirect_skip = nth;
+    const char *r = ff7_mods_redirect(rel, buf, n);
+    g_redirect_skip = 0;
+    return r;
 }

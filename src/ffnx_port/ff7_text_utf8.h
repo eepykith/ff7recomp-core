@@ -27,6 +27,14 @@ inline void append(std::string &out, const char *s, size_t n, bool json) {
     for (size_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)s[i];
         if (c == 0xFF) break;
+        // An item icon in front of a name (#121): Enhanced Stock UI's names start with one of its
+        // font's icon glyphs (0x77 items, 0x61.. weapons, 0x75 armor, 0x76 accessories, 0xB8 key
+        // items), which are accented letters in the game's own font. An icon is followed by a capital
+        // or a digit ("[icon]Potion"); a real accented capital by a small letter ("Éter") -- kept.
+        if (i == 0 && c >= 0x60 && c < 0xC0 && n > 1) {
+            const unsigned char d = (unsigned char)s[1];
+            if (d >= 0x10 && d <= 0x3A) continue;   // '0'..'9', ':'..'@', 'A'..'Z' (text code = ASCII - 0x20)
+        }
         if (c <= 0x5E) {
             char a = (char)(c + 0x20);
             if (json && (a == '"' || a == '\\')) continue;

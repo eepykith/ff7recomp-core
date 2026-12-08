@@ -1939,6 +1939,15 @@ EDITS = [
     ('sfx.cpp', '\tff7_field_sfx_state *currentState = &sfx_state[channel-1];\n',
      '\tif (channel < 1 || channel > 6) return;   // FF7Recomp (#90): sfx_state has channels 1..6\n'
      '\tff7_field_sfx_state *currentState = &sfx_state[channel-1];\n'),
+    # GitHub #122: the #91 check above left out ANY model list whose count differed from the
+    # scripts', for the field's own list. Only a list SHORTER than the scripts' count crashes (a
+    # scripted model never loaded); a longer one is harmless, as on PC. And the field's own list
+    # is often too short too: New Threat 1.5's cargoin (the train after Cloud's jump) has scripts
+    # for 6 models and a list of 8 (own: 5); on the maintainer's Thor, Echo-S's nmkin_2 scripts use
+    # 3 models while ChaOS's resized list above it has 2 (own: 2). Both crashed in the field
+    # opcode code animating a model that was never loaded. A list is now replaced only when it is
+    # too short: by the next mod's list for that field that is long enough (ff7_mods_redirect_nth,
+    # src/mods/mods.cpp), else by the field's own if that is; otherwise it stays.
     # Field chunk files (GitHub #91): a field's model list (section 3) from a chunk file has to
     # list the models the field's scripts use (script header byte 3). ChaOS's "Resized Models"
     # option ships chunk.3 files for 693 fields, made from the original scripts; Echo-S's voiced
@@ -1957,16 +1966,49 @@ EDITS = [
      '\t{\n'
      '\t\tconst uint32_t scripted = ff7_field_file_chunked[0].data[3];\n'
      '\t\tconst uint32_t listed = *(uint16_t*)(ff7_field_file_chunked[2].data + 2);\n'
-     '\t\tif (scripted != listed)\n'
+     '\t\tif (listed < scripted)   // FF7Recomp (#122): only a list too short for the scripts\n'
      '\t\t{\n'
-     '\t\t\tfprintf(stderr, "[mods] %s.chunk.3 lists %u model(s), but the field\'s scripts use %u: left out (two mods change this field)\\n", filepath, listed, scripted);\n'
-     '\t\t\tffnx_warning("%s.chunk.3 lists %u model(s), but the field\'s scripts use %u: left out\\n", filepath, listed, scripted);\n'
-     '\t\t\tdelete ff7_field_file_chunked[2].data;\n'
+     '\t\t\tbyte* better = nullptr;\n'
+     '\t\t\tuint32_t better_size = 0;\n'
+     '\t\t\tunsigned better_nth = 0;\n'
+     '\t\t\tchar rel[512], host[1024];\n'
+     '\t\t\t_snprintf(rel, sizeof(rel), "%s/%s.lgp/%s.chunk.3", direct_mode_path.c_str(), lgp_names[1], filepath);\n'
+     '\t\t\tfor (unsigned nth = 1; nth < 32 && !better; nth++)   // the next mods\' lists for this field\n'
+     '\t\t\t{\n'
+     '\t\t\t\tif (!ff7_mods_redirect_nth(rel, nth, host, sizeof(host))) break;\n'
+     '\t\t\t\tFILE* alt = fopen(host, "rb");\n'
+     '\t\t\t\tif (!alt) continue;\n'
+     '\t\t\t\tfseek(alt, 0L, SEEK_END);\n'
+     '\t\t\t\tconst long alt_size = ftell(alt);\n'
+     '\t\t\t\tfseek(alt, 0L, SEEK_SET);\n'
+     '\t\t\t\tif (alt_size > 3)\n'
+     '\t\t\t\t{\n'
+     '\t\t\t\t\tbyte* d = new byte[alt_size];\n'
+     '\t\t\t\t\tif (fread(d, 1, alt_size, alt) == (size_t)alt_size && *(uint16_t*)(d + 2) >= scripted) { better = d; better_size = (uint32_t)alt_size; better_nth = nth; }\n'
+     '\t\t\t\t\telse delete[] d;\n'
+     '\t\t\t\t}\n'
+     '\t\t\t\tfclose(alt);\n'
+     '\t\t\t}\n'
      '\t\t\tdata_ptr = *(uint32_t*)(original_field_data + 0x6 + 0x4 * 2);\n'
      '\t\t\tnext_data_ptr = *(uint32_t*)(original_field_data + 0x6 + 0x4 * 3);\n'
-     '\t\t\tff7_field_file_chunked[2].size = next_data_ptr - data_ptr - 0x4;\n'
-     '\t\t\tff7_field_file_chunked[2].data = new byte[ff7_field_file_chunked[2].size];\n'
-     '\t\t\tmemcpy(ff7_field_file_chunked[2].data, original_field_data + data_ptr + 0x4, ff7_field_file_chunked[2].size);\n'
+     '\t\t\tconst uint32_t own_listed = *(uint16_t*)(original_field_data + data_ptr + 0x4 + 2);\n'
+     '\t\t\tif (better)\n'
+     '\t\t\t{\n'
+     '\t\t\t\tfprintf(stderr, "[mods] %s.chunk.3 lists %u model(s), but the field\'s scripts use %u: the next mod\'s list (%u models, %u below) used instead\\n", filepath, listed, scripted, (unsigned)*(uint16_t*)(better + 2), better_nth);\n'
+     '\t\t\t\tdelete ff7_field_file_chunked[2].data;\n'
+     '\t\t\t\tff7_field_file_chunked[2].data = better;\n'
+     '\t\t\t\tff7_field_file_chunked[2].size = better_size;\n'
+     '\t\t\t}\n'
+     '\t\t\telse if (own_listed >= scripted)\n'
+     '\t\t\t{\n'
+     '\t\t\t\tfprintf(stderr, "[mods] %s.chunk.3 lists %u model(s), but the field\'s scripts use %u: the field\'s own list (%u) used instead\\n", filepath, listed, scripted, own_listed);\n'
+     '\t\t\t\tdelete ff7_field_file_chunked[2].data;\n'
+     '\t\t\t\tff7_field_file_chunked[2].size = next_data_ptr - data_ptr - 0x4;\n'
+     '\t\t\t\tff7_field_file_chunked[2].data = new byte[ff7_field_file_chunked[2].size];\n'
+     '\t\t\t\tmemcpy(ff7_field_file_chunked[2].data, original_field_data + data_ptr + 0x4, ff7_field_file_chunked[2].size);\n'
+     '\t\t\t}\n'
+     '\t\t\telse\n'
+     '\t\t\t\tfprintf(stderr, "[mods] %s.chunk.3 lists %u model(s), the field\'s scripts use %u, and no other list has enough: kept\\n", filepath, listed, scripted);\n'
      '\t\t}\n'
      '\t}\n'
      '\n'
@@ -2062,6 +2104,57 @@ EDITS = [
      '\t\t\t\telse memset((void *)(uintptr_t)ff7r_battle_shadow_va, 0x90, sizeof(ff7r_battle_shadow_orig));\n'
      '\t\t\t}\n'
      '\t\t}\n'),
+    # GitHub #116: with a sound mod (Cosmo Memory), the battle swirl and Knights of the Round went
+    # silent or were cut short, and once it happened it stayed so until the game was restarted.
+    # Channel 6 (effects started by ff7_sfx_load_and_play_with_speed and the game's channel-6
+    # calls) keeps its sound id and a "looped" flag in sfx_state[5]; a request for the same id
+    # while the flag is set is skipped, as the loop is taken to be still sounding. But
+    # ff7_sfx_stop_channel_6 stopped the voice without clearing them, so after one such stop that
+    # sound id was skipped on channel 6 for the rest of the session. Now the stop clears them, and
+    # a "looped" sound that is not actually sounding is played again. Also: the game's volume and
+    # speed for a channel-6 effect were set before the play, on the previous voice, and the new one
+    # played at full volume and normal speed: they are now set after it.
+    ('sfx.cpp',
+     '\t\tif (currentState->sound_id != id) currentState->is_looped = false;\n',
+     '\t\tif (currentState->sound_id != id) currentState->is_looped = false;\n'
+     '\t\tif (channel == 6 && currentState->is_looped && !nxAudioEngine.isSFXPlaying(6)) currentState->is_looped = false;   // FF7Recomp (#116)\n'),
+    ('sfx.cpp',
+     '\t\tff7_sfx_set_volume_on_channel(volume, _channel);\n'
+     '\t\tff7_sfx_set_frequency_on_channel(speed, _channel);\n'
+     '\t\tff7_sfx_play_on_channel(panning, id, _channel);\n',
+     '\t\tff7_sfx_play_on_channel(panning, id, _channel);\n'
+     '\t\tff7_sfx_set_volume_on_channel(volume, _channel);      // FF7Recomp (#116): on the new voice, not the previous one\n'
+     '\t\tff7_sfx_set_frequency_on_channel(speed, _channel);\n'),
+    ('sfx.cpp',
+     '\tnxAudioEngine.stopSFX(6);\n\n\tif (*ff7_externals.sfx_stop_channel_timer_handle)',
+     '\tnxAudioEngine.stopSFX(6);\n'
+     '\tsfx_state[5].sound_id = 0;      // FF7Recomp (#116): else that id stayed "looping" and was skipped\n'
+     '\tsfx_state[5].is_looped = false;\n'
+     '\n\tif (*ff7_externals.sfx_stop_channel_timer_handle)'),
+    ('ff7/file.cpp', '#include "../log.h"\n',
+     '#include "../log.h"\n'
+     '#ifdef FFNX_ANDROID\n'
+     'extern "C" const char *ff7_mods_redirect_nth(const char *rel, unsigned nth, char *buf, unsigned n);   // FF7Recomp (#122): src/mods/mods.cpp\n'
+     '#endif\n'),
+    # GitHub #116 (sound mods: the battle swirl sometimes silent or cut short, Knights of the
+    # Round's sounds sometimes muted). SoLoud mixes 16 voices at most and silences the quietest
+    # past that; battle effects (channel 6) keep every earlier voice playing, and with a sound
+    # mod's music, ambience and layered effects the limit is reached. And channel 6 kept each
+    # replaced stream under its sound id, overwriting (leaking) the one already there, so those
+    # voices were never stopped by the game's unload of that sound.
+    ('audio.cpp', '\t\t_engineInitialized = true;\n',
+     '\t\t_engineInitialized = true;\n'
+     '#ifdef FFNX_ANDROID\n'
+     '\t\t_engine.setMaxActiveVoiceCount(64);   // FF7Recomp (#116): 16 by default\n'
+     '#endif\n'),
+    ('audio.cpp', '\t\t\t_sfxEffectsHandler[options->game_id] = options->stream;\n',
+     '#ifdef FFNX_ANDROID\n'
+     '\t\t\t{   // FF7Recomp (#116): one kept stream per sound id, as the game has one buffer per id\n'
+     '\t\t\t\tauto kept = _sfxEffectsHandler.find(options->game_id);\n'
+     '\t\t\t\tif (kept != _sfxEffectsHandler.end() && kept->second != nullptr && kept->second != options->stream) delete kept->second;\n'
+     '\t\t\t}\n'
+     '#endif\n'
+     '\t\t\t_sfxEffectsHandler[options->game_id] = options->stream;\n'),
 ]
 
 
