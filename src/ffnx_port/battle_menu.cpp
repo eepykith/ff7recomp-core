@@ -132,11 +132,24 @@ struct Steer {
     bool final_press = false;
     int slot0 = -1;            // whose turn the tap was for; another's turn ends it
     int fin_st = 0, fin_slot = 0, fin_tries = 0;
-    int target_last = -1, target_prev = -1, target_loop = 0, same = 0, turns = 0;
-    unsigned short dir = 0;
+    int pend_from = -1, pend_dir = -1, target_presses = 0;   // G_TARGET: the press awaiting its result
+    bool forgot = false;       // G_TARGET: the dead ends were forgotten once
     uint32_t sig = 0;          // the menu as it was when the held press began
     bool moved = false;        // the held press showed before its hold ran out
 } g;
+
+// What each press of each direction did from each actor (-1: not tried yet), learned as the hand
+// moves and kept while the same actors can be chosen (the hand skips the others, so a fallen
+// enemy, a part that appears, or an action for the other side changes the moves); a move that
+// turns out different is relearned on the spot.
+struct HandMap {
+    int8_t edge[10][4];
+    uint8_t nothing[10][4];
+    bool used = false;
+    unsigned mask = 0;         // the actors that could be chosen when it was learned
+    void clear() { std::memset(edge, -1, sizeof edge); std::memset(nothing, 0, sizeof nothing); used = false; mask = 0; }
+    HandMap() { clear(); }
+} g_hand;
 
 // what a press can change: the window, whose turn, the cursors of the commands and of the open
 // list, and the target hand
@@ -261,6 +274,10 @@ std::string ff7_bm_json() {
 // Once per frame on the game thread (companion.cpp): one step toward the tapped goal.
 extern "C" void ff7_bm_tick() {
     Steer &s = g;
+    {
+        struct game_mode *bm = getmode_cached();
+        if (g_hand.used && (!bm || bm->driver_mode != MODE_BATTLE)) g_hand.clear();   // a new battle, a new layout
+    }
     if (s.goal == G_NONE) return;
     if (s.phase == 1) {                       // holding a button
         s.moved = menu_sig() != s.sig;
@@ -323,41 +340,81 @@ extern "C" void ff7_bm_tick() {
         return;
     }
     case G_TARGET: {
-        // Which way the hand goes depends on where everyone stands: normally Up/Down within a side
-        // (stopping at the ends) and Right to the other side, but a back attack mirrors that (Right
-        // then moves between the party). The game also ignores presses while an attack plays. So
-        // nothing is assumed: a direction is kept while it moves the hand; when it does nothing
-        // twice, or only sends the hand back where it was, the next direction is tried
-        // (Down, Up, Right, Left), for up to ~60 presses (about 11 s).
+        // Where a direction takes the hand depends on where everyone stands (Up/Down within a
+        // side, Left/Right across, a back attack mirrors it, a boss's parts can sit in a grid
+        // and the hand can wrap around), so nothing is assumed: each press teaches what that
+        // direction does from that actor, and the hand follows the shortest known way to the
+        // target, or else goes to the nearest actor with a direction not tried yet and tries it.
+        // A press that moves nothing counts only when it happens twice (the game ignores presses
+        // while an attack plays, and the quick steps can land before it sees the release).
         if (st != 0) { s.goal = G_NONE; return; }
         const int cur = rd<uint8_t>(k_tgt_actor);
-        if (cur == s.a) { press(PAD_OK, true); return; }
-        if (s.dir == 0) {
-            const bool want_party = s.a < 4, on_party = cur < 4;
-            s.dir = want_party != on_party ? PAD_RIGHT : s.a > cur ? PAD_DOWN : PAD_UP;
+        if (cur >= 10 || s.a < 0 || s.a >= 10) { s.goal = G_NONE; return; }
+        const unsigned mask = rd<uint16_t>(k_tgt_mask);
+        if (mask != g_hand.mask) { g_hand.clear(); g_hand.mask = mask; s.pend_from = -1; }
+        if (s.pend_from >= 0) {
+            const int f = s.pend_from, d = s.pend_dir;
+            g_hand.used = true;
+            if (cur != f) { g_hand.edge[f][d] = (int8_t)cur; g_hand.nothing[f][d] = 0; }
+            else if (++g_hand.nothing[f][d] >= 2) g_hand.edge[f][d] = (int8_t)f;   // twice: a dead end (or blocked)
+            s.pend_from = s.pend_dir = -1;
         }
-        bool turn = false;
-        const bool arrived = s.target_last >= 0 && (s.target_last < 4) != (s.a < 4) && (cur < 4) == (s.a < 4);
-        if (arrived) {                                 // just reached the wanted side: along it
-            s.dir = s.a > cur ? PAD_DOWN : PAD_UP;
-            s.same = 0;
-        } else if (cur == s.target_last) {                    // the last press did nothing
-            if (++s.same > 1) turn = true;             // twice: the end of the line (or blocked)
-        } else {
-            s.same = 0;
-            if (cur == s.target_prev) turn = true;     // back where it was: this way only bounces
+        if (cur == s.a) {
+            if (s.target_presses > 0) ffnx_info("battle menu: on target %d after %d presses\n", s.a, s.target_presses);
+            press(PAD_OK, true);
+            return;
         }
-        if (turn) {
-            static const unsigned short order[4] = { PAD_DOWN, PAD_UP, PAD_RIGHT, PAD_LEFT };
-            int k = 0;
-            while (k < 4 && order[k] != s.dir) k++;
-            s.dir = order[(k + 1) % 4];
-            s.same = 0;
-            if (++s.turns > 16) { s.goal = G_NONE; return; }
+        if (++s.target_presses > 80) {
+            ffnx_info("battle menu: no way found to target %d (the hand is on %d)\n", s.a, cur);
+            s.goal = G_NONE;
+            return;
         }
-        if (cur != s.target_last) { s.target_prev = s.target_last; s.target_last = cur; }
-        if (++s.target_loop > 60) { s.goal = G_NONE; return; }
-        press(s.dir, false);
+        static const unsigned short pad[4] = { PAD_DOWN, PAD_UP, PAD_RIGHT, PAD_LEFT };
+        // breadth-first over the known moves from the hand: the first step toward the target, or
+        // toward the nearest actor with an untried direction (and that direction)
+        int prev[10], pdir[10], queue[10], qh = 0, qt = 0;
+        for (int i = 0; i < 10; i++) prev[i] = -2;
+        prev[cur] = -1; pdir[cur] = -1; queue[qt++] = cur;
+        int explore_at = -1, explore_dir = -1;
+        bool found = false;
+        while (qh < qt && !found) {
+            const int n = queue[qh++];
+            const bool same_side = (n < 4) == (s.a < 4);
+            const int order[4] = { same_side ? (s.a > n ? 0 : 1) : 2, same_side ? (s.a > n ? 1 : 0) : 3,
+                                   same_side ? 3 : 0, same_side ? 2 : 1 };   // Right usually crosses sides
+            for (int k = 0; k < 4; k++) {
+                const int d = order[k], to = g_hand.edge[n][d];
+                if (to < 0) {
+                    // the nearest untried direction, from an actor on the target's side if any
+                    if (explore_at < 0 || (same_side && (explore_at < 4) != (s.a < 4))) { explore_at = n; explore_dir = d; }
+                    continue;
+                }
+                if (prev[to] != -2) continue;
+                prev[to] = n; pdir[to] = d; queue[qt++] = to;
+                if (to == s.a) { found = true; break; }
+            }
+        }
+        int goal_node = found ? s.a : explore_at;
+        if (goal_node < 0) {
+            // every known way is tried: forget the dead ends (a press the game ignored twice
+            // while an attack played looks like one) and look again, once
+            bool forgot = false;
+            for (int n = 0; n < 10; n++)
+                for (int k = 0; k < 4; k++)
+                    if (g_hand.edge[n][k] == n) { g_hand.edge[n][k] = -1; g_hand.nothing[n][k] = 0; forgot = true; }
+            if (forgot && !s.forgot) { s.forgot = true; return; }
+            ffnx_info("battle menu: target %d can't be reached from %d\n", s.a, cur);
+            s.goal = G_NONE;
+            return;
+        }
+        int d = found ? -1 : explore_dir;
+        if (goal_node != cur) {                     // walk back to the first step from the hand
+            int n = goal_node;
+            while (prev[n] != cur) n = prev[n];
+            d = pdir[n];
+        }
+        s.pend_from = cur; s.pend_dir = d;
+        press(pad[d], false);
         return;
     }
     default:
