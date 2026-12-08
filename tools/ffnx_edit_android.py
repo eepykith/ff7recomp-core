@@ -758,7 +758,9 @@ EDITS = [
      'extern "C" void ff7_savestate_frame(void);   // FF7Recomp: src/host/ff7_savestate.c\n\n'
      'void common_flip(struct game_obj *game_object)\n{\n\tff7_savestate_frame();   // FF7Recomp: the save-state safe point\n'),
     ('ff7/misc.cpp', 'void ff7_limit_fps()\n{\n\tstatic time_t last_gametime;\n',
-     'namespace ffnx_recomp { void step_code(); }   // FF7Recomp: src/ffnx_port/patch_recomp.cpp\n\n'
+     'namespace ffnx_recomp { void step_code(); }   // FF7Recomp: src/ffnx_port/patch_recomp.cpp\n'
+     'extern "C" int ffnx_catch_up_bank();                // FF7Recomp: src/ffnx_port/boosters.cpp (#124)\n'
+     'extern "C" void ffnx_catch_up_owed(double periods);\n\n'
      'void ff7_limit_fps()\n{\n\tffnx_recomp::step_code();   // FF7Recomp: per-frame stepped code values (120 FPS mode)\n'
      '\tstatic time_t last_gametime;\n'),
     ('ff7/battle/animations.cpp', '    WORD &ff7_odin_steel_frames_AEEC14 = ffnx_guest_static<WORD>();\n',
@@ -1412,6 +1414,12 @@ EDITS = [
      '    // FF7Recomp: a battle window draw routed to the Thor\'s bottom screen (companion_render.cpp)\n'
      '    uint16_t drawViewId = backendViewId;\n'
      '    const bool companionDraw = ffnx_companion_take_draw(&drawViewId);\n'
+     '    if (ffnx_frame_is_skipped()) {     // FF7Recomp (#124): not drawn: no uniforms, textures or state either\n'
+     '        bgfx::discard(keepBindings ? BGFX_DISCARD_STATE : BGFX_DISCARD_ALL);\n'
+     '        internalState.bHasDrawBeenDone = true;\n'
+     '        internalState.bTexturesBound = false;\n'
+     '        return;\n'
+     '    }\n'
      '    if (companionDraw) {}\n'
      '    else\n'
      '#else\n'
@@ -1472,6 +1480,9 @@ EDITS = [
      '#ifdef FFNX_ANDROID\n'
      'extern "C" bool ffnx_frame_skip_next(bool movie);   // FF7Recomp: src/ffnx_port/boosters.cpp\n'
      'static bool ffnx_skip_frame;                          // this frame is not drawn\n'
+     'extern "C" bool ffnx_undrawn_lite();                // boosters.cpp (#124): FF7_UNDRAWN_FULL=1 turns the early outs off\n'
+     '// FF7Recomp (#124): a frame that is not drawn skips the CPU side of drawing too (gl.cpp)\n'
+     'extern "C" bool ffnx_frame_is_skipped() { return ffnx_skip_frame && ffnx_undrawn_lite(); }\n'
      '#endif\n'),
     ('renderer.cpp',
      '    auto flags = keepBindings ? BGFX_DISCARD_STATE : BGFX_DISCARD_ALL;\n',
@@ -1541,10 +1552,54 @@ EDITS = [
      '#endif\n'
      '\t\tnewRenderer.draw();\n'
      '\t}\n'),
+    # GitHub #124: a frame left undrawn to keep normal speed still did all of FFNx's CPU side of
+    # drawing: per-vertex normals for Advanced lighting / game lighting (animated battle models miss
+    # the normals cache every frame), copies of every vertex and index, uniforms and texture binds.
+    # On a slow phone at 60 FPS with mods + Advanced lighting the undrawn frames took 17-24 ms, a full
+    # period or more, so skipping could not win any time back. Undrawn frames now skip that work
+    # (kawai effects keep their normals: draw_kawai_model and the facial cache use them).
+    ('gl/gl.cpp',
+     '\t//// upload vertex data\n'
+     '\tnewRenderer.bindVertexBuffer(vertices, normals, vertexcount);\n'
+     '\tnewRenderer.bindIndexBuffer(indices, count);\n',
+     '\t//// upload vertex data\n'
+     '#ifdef FFNX_ANDROID\n'
+     '\tif (!ffnx_frame_is_skipped())   // FF7Recomp (#124): nothing is submitted on a frame not drawn\n'
+     '\t{\n'
+     '#endif\n'
+     '\tnewRenderer.bindVertexBuffer(vertices, normals, vertexcount);\n'
+     '\tnewRenderer.bindIndexBuffer(indices, count);\n'
+     '#ifdef FFNX_ANDROID\n'
+     '\t}\n'
+     '#endif\n'),
+    ('gl/gl.cpp',
+     '\tif (!ff8)\n'
+     '\t{\n'
+     '\t\tgl_calculate_normals(&normals, ip, polydata, lightdata);\n'
+     '\t\tif (ff7::field::draw_kawai_model(polydata, ip, normals, lightdata, clip)) return;\n',
+     '\tif (!ff8)\n'
+     '\t{\n'
+     '#ifdef FFNX_ANDROID\n'
+     '\t\tif (ffnx_frame_is_skipped() && current_state.kawai_effect.kind == ff7::field::kawai::Kind::none)\n'
+     '\t\t\tnormals.resize(ip->vertexcount);   // FF7Recomp (#124): not drawn, so not needed\n'
+     '\t\telse\n'
+     '#endif\n'
+     '\t\tgl_calculate_normals(&normals, ip, polydata, lightdata);\n'
+     '\t\tif (ff7::field::draw_kawai_model(polydata, ip, normals, lightdata, clip)) return;\n'),
+    ('gl/gl.cpp',
+     '\t\tgl_calculate_normals(&normals, ip, polydata, lightdata);\n'
+     '\t\tgl_draw_indexed_primitive(ip->primitivetype, ip->vertextype, ip->vertices, normals.data(), ip->vertexcount, ip->indices, ip->indexcount, 0, 0, lightdata, clip, true);\n',
+     '#ifdef FFNX_ANDROID\n'
+     '\t\tif (ffnx_frame_is_skipped()) normals.resize(ip->vertexcount);   // FF7Recomp (#124): not drawn\n'
+     '\t\telse\n'
+     '#endif\n'
+     '\t\tgl_calculate_normals(&normals, ip, polydata, lightdata);\n'
+     '\t\tgl_draw_indexed_primitive(ip->primitivetype, ip->vertextype, ip->vertices, normals.data(), ip->vertexcount, ip->indices, ip->indexcount, 0, 0, lightdata, clip, true);\n'),
     ('gl/gl.cpp', '#include "../ff7/widescreen.h"\n',
      '#include "../ff7/widescreen.h"\n'
      '#ifdef FFNX_ANDROID\n'
      'void ffnx_companion_route_2d(const struct nvertex *v, uint32_t n);   // FF7Recomp: src/ffnx_port/companion_render.cpp\n'
+     'extern "C" bool ffnx_frame_is_skipped();             // FF7Recomp (#124): renderer.cpp\n'
      '#endif\n'),
     # magic_thread_start gets the game's loader as a callback: a game function (guest address),
     # which native code cannot call directly (the first Magic in battle jumped to 0x5AEC40).
