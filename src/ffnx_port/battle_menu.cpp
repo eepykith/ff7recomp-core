@@ -132,15 +132,22 @@ struct Steer {
     bool final_press = false;
     int slot0 = -1;            // whose turn the tap was for; another's turn ends it
     int fin_st = 0, fin_slot = 0, fin_tries = 0;
-    // G_TARGET: what each press of each direction did from each actor (the map is learned as the
-    // hand moves: -1 not tried yet), the press waiting for its result, and how many presses
-    int8_t edge[10][4];
-    uint8_t nothing[10][4];
-    int pend_from = -1, pend_dir = -1, target_presses = 0;
-    Steer() { std::memset(edge, -1, sizeof edge); std::memset(nothing, 0, sizeof nothing); }
+    int pend_from = -1, pend_dir = -1, target_presses = 0;   // G_TARGET: the press awaiting its result
+    bool forgot = false;       // G_TARGET: the dead ends were forgotten once
     uint32_t sig = 0;          // the menu as it was when the held press began
     bool moved = false;        // the held press showed before its hold ran out
 } g;
+
+// What each press of each direction did from each actor (-1: not tried yet), learned as the hand
+// moves and kept for the whole battle, so only the first taps explore; a move that turns out
+// different (an enemy fell, a part appeared) is relearned on the spot.
+struct HandMap {
+    int8_t edge[10][4];
+    uint8_t nothing[10][4];
+    bool used = false;
+    void clear() { std::memset(edge, -1, sizeof edge); std::memset(nothing, 0, sizeof nothing); used = false; }
+    HandMap() { clear(); }
+} g_hand;
 
 // what a press can change: the window, whose turn, the cursors of the commands and of the open
 // list, and the target hand
@@ -265,6 +272,10 @@ std::string ff7_bm_json() {
 // Once per frame on the game thread (companion.cpp): one step toward the tapped goal.
 extern "C" void ff7_bm_tick() {
     Steer &s = g;
+    {
+        struct game_mode *bm = getmode_cached();
+        if (g_hand.used && (!bm || bm->driver_mode != MODE_BATTLE)) g_hand.clear();   // a new battle, a new layout
+    }
     if (s.goal == G_NONE) return;
     if (s.phase == 1) {                       // holding a button
         s.moved = menu_sig() != s.sig;
@@ -339,8 +350,10 @@ extern "C" void ff7_bm_tick() {
         if (cur >= 10 || s.a < 0 || s.a >= 10) { s.goal = G_NONE; return; }
         if (s.pend_from >= 0) {
             const int f = s.pend_from, d = s.pend_dir;
-            if (cur != f) { s.edge[f][d] = (int8_t)cur; s.nothing[f][d] = 0; }
-            else if (++s.nothing[f][d] >= 2) s.edge[f][d] = (int8_t)f;
+            g_hand.used = true;
+            if (cur != f) { g_hand.edge[f][d] = (int8_t)cur; g_hand.nothing[f][d] = 0; }
+            else if (g_hand.edge[f][d] >= 0 && g_hand.edge[f][d] != f) g_hand.edge[f][d] = -1;   // it used to move: relearn
+            else if (++g_hand.nothing[f][d] >= 2) g_hand.edge[f][d] = (int8_t)f;
             s.pend_from = s.pend_dir = -1;
         }
         if (cur == s.a) {
@@ -367,7 +380,7 @@ extern "C" void ff7_bm_tick() {
             const int order[4] = { same_side ? (s.a > n ? 0 : 1) : 2, same_side ? (s.a > n ? 1 : 0) : 3,
                                    same_side ? 3 : 0, same_side ? 2 : 1 };   // Right usually crosses sides
             for (int k = 0; k < 4; k++) {
-                const int d = order[k], to = s.edge[n][d];
+                const int d = order[k], to = g_hand.edge[n][d];
                 if (to < 0) { if (explore_at < 0) { explore_at = n; explore_dir = d; } continue; }
                 if (prev[to] != -2) continue;
                 prev[to] = n; pdir[to] = d; queue[qt++] = to;
@@ -376,6 +389,13 @@ extern "C" void ff7_bm_tick() {
         }
         int goal_node = found ? s.a : explore_at;
         if (goal_node < 0) {
+            // every known way is tried: forget the dead ends (a press the game ignored twice
+            // while an attack played looks like one) and look again, once
+            bool forgot = false;
+            for (int n = 0; n < 10; n++)
+                for (int k = 0; k < 4; k++)
+                    if (g_hand.edge[n][k] == n) { g_hand.edge[n][k] = -1; g_hand.nothing[n][k] = 0; forgot = true; }
+            if (forgot && !s.forgot) { s.forgot = true; return; }
             ffnx_info("battle menu: target %d can't be reached from %d\n", s.a, cur);
             s.goal = G_NONE;
             return;
