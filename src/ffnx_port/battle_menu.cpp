@@ -139,13 +139,15 @@ struct Steer {
 } g;
 
 // What each press of each direction did from each actor (-1: not tried yet), learned as the hand
-// moves and kept for the whole battle, so only the first taps explore; a move that turns out
-// different (an enemy fell, a part appeared) is relearned on the spot.
+// moves and kept while the same actors can be chosen (the hand skips the others, so a fallen
+// enemy, a part that appears, or an action for the other side changes the moves); a move that
+// turns out different is relearned on the spot.
 struct HandMap {
     int8_t edge[10][4];
     uint8_t nothing[10][4];
     bool used = false;
-    void clear() { std::memset(edge, -1, sizeof edge); std::memset(nothing, 0, sizeof nothing); used = false; }
+    unsigned mask = 0;         // the actors that could be chosen when it was learned
+    void clear() { std::memset(edge, -1, sizeof edge); std::memset(nothing, 0, sizeof nothing); used = false; mask = 0; }
     HandMap() { clear(); }
 } g_hand;
 
@@ -348,12 +350,13 @@ extern "C" void ff7_bm_tick() {
         if (st != 0) { s.goal = G_NONE; return; }
         const int cur = rd<uint8_t>(k_tgt_actor);
         if (cur >= 10 || s.a < 0 || s.a >= 10) { s.goal = G_NONE; return; }
+        const unsigned mask = rd<uint16_t>(k_tgt_mask);
+        if (mask != g_hand.mask) { g_hand.clear(); g_hand.mask = mask; s.pend_from = -1; }
         if (s.pend_from >= 0) {
             const int f = s.pend_from, d = s.pend_dir;
             g_hand.used = true;
             if (cur != f) { g_hand.edge[f][d] = (int8_t)cur; g_hand.nothing[f][d] = 0; }
-            else if (g_hand.edge[f][d] >= 0 && g_hand.edge[f][d] != f) g_hand.edge[f][d] = -1;   // it used to move: relearn
-            else if (++g_hand.nothing[f][d] >= 2) g_hand.edge[f][d] = (int8_t)f;
+            else if (++g_hand.nothing[f][d] >= 2) g_hand.edge[f][d] = (int8_t)f;   // twice: a dead end (or blocked)
             s.pend_from = s.pend_dir = -1;
         }
         if (cur == s.a) {
@@ -381,7 +384,11 @@ extern "C" void ff7_bm_tick() {
                                    same_side ? 3 : 0, same_side ? 2 : 1 };   // Right usually crosses sides
             for (int k = 0; k < 4; k++) {
                 const int d = order[k], to = g_hand.edge[n][d];
-                if (to < 0) { if (explore_at < 0) { explore_at = n; explore_dir = d; } continue; }
+                if (to < 0) {
+                    // the nearest untried direction, from an actor on the target's side if any
+                    if (explore_at < 0 || (same_side && (explore_at < 4) != (s.a < 4))) { explore_at = n; explore_dir = d; }
+                    continue;
+                }
                 if (prev[to] != -2) continue;
                 prev[to] = n; pdir[to] = d; queue[qt++] = to;
                 if (to == s.a) { found = true; break; }
