@@ -44,6 +44,9 @@ unsigned long long ff7_mods_cache_bytes(void);
  * areas:[{area,files}],examples}], "forbids":[{mod,other,why}], "requires":[{mod,id,why}]}. */
 char *ff7_mods_conflicts_json(const char *profile_path);
 
+/* Like ff7_mods_redirect, but the nth active mod's copy (0 = the winner, 1 = the one below, ...). */
+const char *ff7_mods_redirect_nth(const char *rel, unsigned nth, char *buf, unsigned n);
+
 /* Number of game paths the loaded mods replace (0 = no mods). */
 unsigned ff7_mods_count(void);
 

@@ -35,6 +35,7 @@ extern "C" {
 #include "globals.h"
 #include "ff7.h"
 #include "log.h"
+#include "ff7_text_utf8.h"
 
 extern char *kernel2_sections[20];
 extern uint32_t kernel2_section_counter;
@@ -50,19 +51,8 @@ constexpr uint32_t k_tgt_actor = 0xDC3C9C, k_tgt_mode = 0xDC3C90, k_tgt_mask = 0
 
 template <class T> T rd(uint32_t a) { T v; std::memcpy(&v, (const void *)G2H(a), sizeof v); return v; }
 
-// FF7 text to JSON-safe ASCII (control bytes dropped)
-std::string ff7_text(const char *s, size_t n) {
-    std::string out;
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)s[i];
-        if (c == 0xFF) break;
-        if (c > 0x5E) continue;
-        char a = (char)(c + 0x20);
-        if (a == '"' || a == '\\') continue;
-        out += a;
-    }
-    return out;
-}
+// FF7 text to JSON-safe UTF-8 (accented letters kept, #111; control bytes dropped)
+std::string ff7_text(const char *s, size_t n) { return ff7text::to_utf8(s, n); }
 
 // kernel2 text: 8 command names, 9 attack names (spells, summons 0x38+, E.Skill 0x48+,
 // Limits 0x80+), 10.. item, weapon, armor, accessory names
@@ -72,6 +62,18 @@ std::string ktext(int sec, unsigned i) {
     const uint16_t *off = (const uint16_t *)s;
     if (i >= off[0] / 2u) return "";
     return ff7_text(s + off[i], 40);
+}
+
+// a Limit's name: kernel2 starts these with a glyph the game draws as an icon (the font's 0xA0,
+// "¿" in UTF-8), sometimes after a space or a control code; the list shows the name alone
+std::string limit_name(unsigned attack) {
+    std::string n = ktext(9, attack);
+    for (;;) {
+        if (!n.empty() && n[0] == ' ') { n.erase(0, 1); continue; }
+        if (n.compare(0, 2, "\xC2\xBF") == 0) { n.erase(0, 2); continue; }   // "¿"
+        break;
+    }
+    return n;
 }
 
 std::string item_name(unsigned id) {
@@ -112,7 +114,7 @@ bool list_block(int st, uint32_t *block) {
 
 // ---- steering ---------------------------------------------------------------------------
 constexpr unsigned short PAD_UP = 0x0001, PAD_DOWN = 0x0002, PAD_LEFT = 0x0004, PAD_RIGHT = 0x0008;
-constexpr unsigned short PAD_OK = 0x2000, PAD_CANCEL = 0x1000;
+constexpr unsigned short PAD_OK = 0x2000, PAD_CANCEL = 0x1000, PAD_TRIANGLE = 0x8000;
 // A press is held up to k_hold frames, then released for k_gap before the next step. As soon as
 // the press shows (the window, the slot, a cursor or the hand moved) it is let go, and the gap
 // is only k_gap_moved: the release the game needs to see the next press as new. So a step takes
@@ -123,7 +125,7 @@ constexpr int k_hold = 4, k_gap = 7, k_gap_moved = 2, k_max_steps = 90;   // ~16
 // for about 4 seconds.
 constexpr int k_settle = 20, k_final_tries = 12;
 
-enum Goal { G_NONE, G_CMD, G_CHANGE, G_DEFEND, G_LIST, G_TARGET, G_BACK };
+enum Goal { G_NONE, G_CMD, G_CHANGE, G_DEFEND, G_LIST, G_TARGET, G_BACK, G_SWITCH = 8 };
 struct Steer {
     Goal goal = G_NONE;
     int a = 0, b = 0;          // G_CMD: column, row; G_LIST: index; G_TARGET: actor
@@ -177,7 +179,8 @@ void press(unsigned short b, bool fin) {
 }  // namespace
 
 // From CompanionView (any thread): kind 1 command (a column, b row), 2 Change, 3 Defend,
-// 4 list entry (a index, b the window it was tapped in), 5 target (a actor), 6 Back.
+// 4 list entry (a index, b the window it was tapped in), 5 target (a actor), 6 Back,
+// 8 switch to party slot a (Triangle, once per ready member in between).
 extern "C" void ff7_bm_tap(int kind, int a, int b) {
     Steer s;
     s.goal = (Goal)kind; s.a = a; s.b = b; s.state = b;
@@ -241,10 +244,23 @@ std::string ff7_bm_json() {
                 entry(i > 0, id == 0xFFFF ? "" : item_name(id), cnt, id == 0xFFFF || (rd<uint8_t>(e + 4) & 2), 0);
             }
         } else if (st == 0x18) {              // Limit
+            // The record lists every Limit of the current level; the game shows only the learned
+            // ones (the character's learned_limit_break: 3 bits a level, the level's Limits in
+            // order). An unlearned one stays as a blank, so the indexes still match the game's list.
+            unsigned learned = 0xFFFF, lvl = 0;
+            if (ff7_externals.savemap) {
+                const unsigned id = (unsigned char)ff7_externals.savemap->party_members[slot];
+                if (id < 9) {
+                    const savemap_char &c = ff7_externals.savemap->chars[id];
+                    learned = c.learned_limit_break;
+                    lvl = (unsigned char)c.current_limit_level;
+                }
+            }
             for (int i = 0; i < 8; i++) {
                 const uint8_t l = rd<uint8_t>(rec + 0xAC + i);
                 if (l == 0x7F || l == 0xFF) break;
-                entry(i > 0, ktext(9, 0x80u + l), "", false, 0);
+                const bool known = lvl < 1 || lvl > 4 || i > 2 || (learned & (1u << ((lvl - 1) * 3 + i)));
+                entry(i > 0, known ? limit_name(0x80u + l) : "", "", !known, 0);
             }
         } else {                              // Magic, Summon, E.Skill: fixed places
             const uint32_t base = st == 6 ? 0x108 : st == 7 ? 0x2C8 : 0x348;
@@ -300,6 +316,20 @@ extern "C" void ff7_bm_tick() {
     const int st = rd<int16_t>(k_state);
     const int slot = rd<uint8_t>(k_slot);
     if (s.goal == G_BACK) { press(PAD_CANCEL, true); return; }
+    if (s.goal == G_SWITCH) {
+        // Triangle hands the menu to the next member whose ATB is full; one press at a time, each
+        // waited for (the slot changes, or k_hold + k_gap frames), until it is the tapped one.
+        // While the menu is between members (the window closed) nothing is pressed yet.
+        if (st < 0 || slot >= 3) { --s.steps; if (++s.fin_tries > 120) s.goal = G_NONE; return; }   // ~2 s
+        if (slot == s.a) {
+            if (s.target_presses > 0) ffnx_info("battle menu: switched to slot %d after %d presses\n", s.a, s.target_presses);
+            s.goal = G_NONE;
+            return;
+        }
+        if (++s.target_presses > 4) { ffnx_info("battle menu: slot %d didn't come up\n", s.a); s.goal = G_NONE; return; }
+        press(PAD_TRIANGLE, false);
+        return;
+    }
     if (st < 0 || slot >= 3) { s.goal = G_NONE; return; }
     if (s.slot0 < 0) s.slot0 = slot;
     else if (slot != s.slot0) { s.goal = G_NONE; return; }   // someone else's turn now

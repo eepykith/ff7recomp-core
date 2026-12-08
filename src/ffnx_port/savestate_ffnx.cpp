@@ -29,6 +29,8 @@ extern "C" {
 #include "audio.h"
 #include "music.h"
 #include "ff7_savestate.h"
+#include "ff7_text_utf8.h"
+#include <algorithm>
 
 void stop_music_for_channel(int channel);   // music.cpp
 void ff7r_lgp_files_forget();               // ff7/file.cpp (FF7Recomp)
@@ -394,16 +396,16 @@ extern "C" void ff7_ss_location(char *out, unsigned n, uint32_t *play_seconds) {
     *play_seconds = sm ? sm->seconds : 0;
     if (!n) return;
     out[0] = 0;
-    char loc[32] = "";
+    char loc[80] = "";
     if (sm) {
-        const uint8_t *place = (const uint8_t *)sm + 0xF0C;
-        unsigned k = 0;
-        for (unsigned i = 0; i < 24 && k + 1 < sizeof loc; i++) {
-            uint8_t c = place[i];
-            if (c == 0xFF) break;
-            if (c <= 0x5E) loc[k++] = (char)(c + 0x20);   // printable ASCII; accented letters etc. are left out
-        }
-        while (k && loc[k - 1] == ' ') k--;
+        // UTF-8, accented letters kept (#111); whole characters only, so a short out never
+        // ends in half of one
+        std::string u = ff7text::to_utf8((const char *)sm + 0xF0C, 24, false);
+        while (!u.empty() && u.back() == ' ') u.pop_back();
+        size_t cap = std::min(sizeof loc - 1, n > 12 ? (size_t)n - 12 : (size_t)0);   // room for "Battle - "
+        size_t k = std::min(u.size(), cap);
+        while (k && k < u.size() && ((unsigned char)u[k] & 0xC0) == 0x80) k--;
+        std::memcpy(loc, u.data(), k);
         loc[k] = 0;
     }
     switch (ff7_ss_driver_mode()) {
