@@ -201,8 +201,10 @@ extern "C" void ff7_boosters_command(int cmd) {
 namespace ffnx_recomp { void step_code(); }   // patch_recomp.cpp
 
 #if defined(__APPLE__)
-// The screen's refresh rate (Android: ff7_android_main.cpp). The iOS app sets it from
-// UIScreen.maximumFramesPerSecond (60 in Low Power Mode); 0 = unknown, taken as 60.
+// The screen's refresh rate (Android: ff7_android_main.cpp). The iOS app defines
+// ff7_platform_display_hz (its display link's rate: 60 in Low Power Mode); read each frame
+// below. Weak, so a host without it links; 0 = unknown, taken as 60.
+extern "C" float ff7_platform_display_hz(void) __attribute__((weak));
 float ff7r_display_hz = 0.0f;
 #endif
 
@@ -274,6 +276,9 @@ static bool catch_up_skip() {
     double hz = 60.0;
     {
         extern float ff7r_display_hz;   // Android: ff7_android_main.cpp; Apple: above, set by the app. 0 = unknown
+#if defined(__APPLE__)
+        if (ff7_platform_display_hz) ff7r_display_hz = ff7_platform_display_hz();
+#endif
         if (ff7r_display_hz > 20.0f) hz = ff7r_display_hz;
     }
     const double rate = limiter_rate(m ? (int)m->driver_mode : -1);
