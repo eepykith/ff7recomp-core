@@ -219,6 +219,18 @@ std::string ff7_bm_json() {
         first = false;
     }
     j += "]";
+    // the most commands past the first column any party member has, so the panel can keep
+    // every character's buttons in the same places (Barret without Magic, Cloud with Steal);
+    // Android 2.0.30's layout
+    int xmax = 0;
+    for (int s2 = 0; s2 < 3; s2++) {
+        const uint32_t r2 = k_rec + k_rec_stride * (uint32_t)s2;
+        int x = 0;
+        for (int i = 4; i < 16; i++) if (rd<uint8_t>(r2 + 0x4C + 6 * i) != 0xFF) x++;
+        xmax = std::max(xmax, std::min(x, 8));
+    }
+    snprintf(b, sizeof b, ",\"xmax\":%d", xmax);
+    j += b;
     uint32_t block;
     if (list_block(st, &block)) {
         const Cursor lc = cursor(slot, block);
