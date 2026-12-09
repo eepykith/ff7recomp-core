@@ -11,17 +11,30 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, 'external', 'FFNx', 'src')
 
-# FF7Recomp CRT filter, the end of FFNx's post shaders (FSHDRFlags.z: crt_filter).
+# FF7Recomp screen filters, the end of FFNx's post shaders (FSHDRFlags.z: screen_filter).
 CRT_BLOCK = (
-    '\t// FF7Recomp: CRT filter (crt_filter): scanlines over the game\'s 240 lines, an\n'
-    '\t// aperture-grille mask on the screen\'s pixels, a soft vignette.\n'
-    '\tif (FSHDRFlags.z > 0.0) {\n'
+    '\t// FF7Recomp: screen filter (screen_filter, in FSHDRFlags.z). 1 CRT: scanlines over the game\'s\n'
+    '\t// 240 lines, an aperture-grille mask on the screen\'s pixels, a soft vignette. 2 Scanlines:\n'
+    '\t// the scanlines alone. 3 LCD grid: a thin dark gap around each of the game\'s pixels.\n'
+    '\tif (FSHDRFlags.z > 0.5 && FSHDRFlags.z < 1.5) {\n'
     '\t\tfloat scan = 0.5 + 0.5 * cos(6.2831853 * v_texcoord0.y * 240.0);\n'
     '\t\tcolor.rgb *= mix(0.68, 1.0, scan);\n'
     '\t\tfloat px = mod(gl_FragCoord.x, 3.0);\n'
     '\t\tvec3 mask = px < 1.0 ? vec3(1.0, 0.8, 0.8) : (px < 2.0 ? vec3(0.8, 1.0, 0.8) : vec3(0.8, 0.8, 1.0));\n'
     '\t\tvec2 d = v_texcoord0.xy - vec2(0.5, 0.5);\n'
     '\t\tcolor.rgb = clamp(color.rgb * mask * 1.3 * (1.0 - 0.3 * dot(d, d)), 0.0, 1.0);\n'
+    '\t} else if (FSHDRFlags.z > 1.5 && FSHDRFlags.z < 2.5) {\n'
+    '\t\tfloat scan = 0.5 + 0.5 * cos(6.2831853 * v_texcoord0.y * 240.0);\n'
+    '\t\tcolor.rgb = clamp(color.rgb * mix(0.62, 1.0, scan) * 1.2, 0.0, 1.0);\n'
+    '\t} else if (FSHDRFlags.z > 2.5) {\n'
+    '\t\t// the picture\'s size in screen pixels from the texture coordinates\' rate of change; the\n'
+    '\t\t// game\'s pixels are square, 240 lines high\n'
+    '\t\tvec2 duv = max(vec2(abs(dFdx(v_texcoord0.x)), abs(dFdy(v_texcoord0.y))), vec2(1e-6, 1e-6));\n'
+    '\t\tfloat cell = 1.0 / (240.0 * duv.y);   // screen pixels per game pixel\n'
+    '\t\tvec2 f = fract(v_texcoord0.xy * vec2(240.0 * duv.y / duv.x, 240.0));\n'
+    '\t\tvec2 e = min(f, vec2(1.0, 1.0) - f) * cell;   // to the cell\'s edge, in screen pixels\n'
+    '\t\tfloat g = smoothstep(0.0, 1.0, min(e.x, e.y));\n'
+    '\t\tcolor.rgb = clamp(color.rgb * mix(0.55, 1.0, g) * 1.1, 0.0, 1.0);\n'
     '\t}\n'
 )
 
@@ -376,16 +389,20 @@ EDITS = [
      'extern "C" const char* ff7_bgfx_vk_trace();   // FF7Recomp: patches/bgfx/0004\n'
      '#endif\n\n'
      'void Renderer::init()\n{\n'),
-    # CRT filter (Settings > Display; requested in the comments): crt_filter in FFNx.toml,
-    # passed to the post shaders in FSHDRFlags.z (unused there): scanlines over the game's 240
-    # lines, a light aperture-grille mask on the screen's pixels and a soft vignette.
+    # Screen filters (Settings > Display; requested in the comments): screen_filter in FFNx.toml
+    # (0 off, 1 CRT, 2 scanlines, 3 LCD grid; crt_filter = true, the first version's key, is 1),
+    # passed to the post shaders in FSHDRFlags.z (unused there). CRT: scanlines over the game's
+    # 240 lines, a light aperture-grille mask on the screen's pixels and a soft vignette.
     ('cfg.h', 'extern bool enable_ntscj_gamut_mode;\n',
-     'extern bool enable_ntscj_gamut_mode;\nextern bool crt_filter;   // FF7Recomp\n'),
+     'extern bool enable_ntscj_gamut_mode;\nextern bool crt_filter;   // FF7Recomp\n'
+     'extern int screen_filter;   // FF7Recomp: 0 off, 1 CRT, 2 scanlines, 3 LCD grid\n'),
     ('cfg.cpp', 'bool enable_ntscj_gamut_mode;\n',
-     'bool enable_ntscj_gamut_mode;\nbool crt_filter;   // FF7Recomp\n'),
+     'bool enable_ntscj_gamut_mode;\nbool crt_filter;   // FF7Recomp\n'
+     'int screen_filter;   // FF7Recomp\n'),
     ('cfg.cpp', '\tenable_ntscj_gamut_mode = config["enable_ntscj_gamut_mode"].value_or(false);\n',
      '\tenable_ntscj_gamut_mode = config["enable_ntscj_gamut_mode"].value_or(false);\n'
-     '\tcrt_filter = config["crt_filter"].value_or(false);   // FF7Recomp\n'),
+     '\tcrt_filter = config["crt_filter"].value_or(false);   // FF7Recomp\n'
+     '\tscreen_filter = config["screen_filter"].value_or(crt_filter ? 1 : 0);   // FF7Recomp\n'),
     ('renderer.cpp',
      '    internalState.FSHDRFlags = {\n'
      '        (float)internalState.bIsHDR,\n'
@@ -395,7 +412,7 @@ EDITS = [
      '        (float)internalState.bIsHDR,\n'
      '        (float)hdr_max_nits,\n'
      '#ifdef FFNX_ANDROID\n'
-     '        crt_filter ? 1.0f : 0.0f,   // FF7Recomp: the post shaders\' CRT filter\n'
+     '        (float)screen_filter,   // FF7Recomp: the post shaders\' screen filter\n'
      '#else\n'
      '        NULL,\n'
      '#endif\n'),

@@ -299,6 +299,10 @@ void savemap_json(std::string &j, const savemap *sm, bool world) {
 }  // namespace
 
 extern "C" void ff7_companion_command(int cmd) { g_command = cmd; }
+// Settings > Display > Screen filter while the game runs (FFNx's screen_filter, cfg.cpp: read
+// from FFNx.toml at boot, used by the post shaders each frame): 0 off, 1 CRT, 2 scanlines, 3 LCD
+extern int screen_filter;
+extern "C" void ff7_set_screen_filter(int f) { screen_filter = f < 0 ? 0 : f > 3 ? 3 : f; }
 extern "C" void ff7_companion_battle_tick();                    // companion_render.cpp
 extern "C" void ff7_boosters_frame();                           // boosters.cpp
 extern "C" void ff7_achievements_frame();                       // achievements.cpp
