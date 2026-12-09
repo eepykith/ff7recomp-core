@@ -1755,6 +1755,12 @@ EDITS = [
      '#else\n'
      '\t(*ff7_externals.world_dword_DE68FC)();\n'
      '#endif\n'),
+    # ... and the slot itself is a game address: read it through G2H. The pointer-cell casts
+    # skip function-pointer cells, so this one stayed a raw game address (SIGSEGV at 0xDE68FC
+    # on the first world map load, iPhone Duo, 2026-12-09).
+    ('ff7_data.h',
+     '\tff7_externals.world_dword_DE68FC = (void(**)())get_absolute_value(ff7_externals.world_loop_74BE49, 0x123);',
+     '\tff7_externals.world_dword_DE68FC = (void(**)())G2H(get_absolute_value(ff7_externals.world_loop_74BE49, 0x123));   // FF7Recomp'),
     # a host array, as wide_speed_args above
     ('ff7/multilanguage.cpp',
      '\t\t\tmemcpy_code(reinterpret_cast<uint32_t>(time_args.data() + 6), const_cast<uint8_t *>(original + 3), 6);',
