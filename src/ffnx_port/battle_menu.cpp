@@ -287,6 +287,15 @@ std::string ff7_bm_json() {
     return j + "},";
 }
 
+// The actors the game's hand may go to (bit per actor), while a party member is choosing a
+// target; 0 otherwise (the mask stays in memory from the last choice).
+unsigned ff7_bm_target_mask() {
+    struct game_mode *m = getmode_cached();
+    if (!m || m->driver_mode != MODE_BATTLE) return 0;
+    if (rd<int16_t>(k_state) != 0 || rd<uint8_t>(k_slot) >= 3) return 0;
+    return rd<uint16_t>(k_tgt_mask);
+}
+
 // Once per frame on the game thread (companion.cpp): one step toward the tapped goal.
 extern "C" void ff7_bm_tick() {
     Steer &s = g;

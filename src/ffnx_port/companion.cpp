@@ -30,6 +30,7 @@ extern "C" {
 extern "C" void ff7_ss_location(char *out, unsigned n, uint32_t *play_seconds);   // savestate_ffnx.cpp
 std::string ffnx_companion_layout_json();                                          // companion_render.cpp
 std::string ff7_bm_json();                                                         // battle_menu.cpp
+unsigned ff7_bm_target_mask();                                                     // battle_menu.cpp
 extern "C" void ff7_bm_tick();
 
 namespace {
@@ -414,15 +415,50 @@ std::string build_snapshot() {
     if (battle) {
         const battle_ai_context *ctx = ff7_externals.battle_context;
         first = true;
+        // While a target is chosen, the game's own target mask also counts: an enemy that
+        // takes a fallen one's place (the elevator's Heli Gunner after the Hundred Gunner, in
+        // the same actor) can be aimable before its "shown" flag says so.
+        const unsigned aim = ff7_bm_target_mask();
+        // And an enemy the game let anyone aim at earlier in this battle stays listed outside
+        // target choosing (the Auto tab) while it is still that enemy: remembered per actor by
+        // its formation and type, so a new battle or a swapped-in enemy starts unknown.
+        static unsigned seen_aim[10];        // formation << 8 | type, + 1; 0: never aimed at
+        for (int i = 4; i < 10; i++) {
+            const battle_actor_vars &a = ctx->actor_vars[i];
+            const unsigned key = ((unsigned)a.formationID << 8 | a.index) + 1;
+            if (seen_aim[i] && seen_aim[i] != key) seen_aim[i] = 0;
+            if (aim & (1u << i)) seen_aim[i] = key;
+        }
+        // One line whenever an enemy actor comes in, falls or is swapped (not on HP or
+        // aiming), so a boss that changes form leaves a record of what decides its listing.
+        {
+            static std::string last_sig;
+            std::string sig;
+            char e[96];
+            for (int i = 4; i < 10; i++) {
+                const battle_actor_vars &a = ctx->actor_vars[i];
+                if (!(ctx->enemyActorsMask & (1u << i)) && a.maxHP <= 0) continue;
+                snprintf(e, sizeof e, " %d:m%d,%s,max%d,f%02X,t%d", i, (ctx->enemyActorsMask >> i) & 1,
+                         a.currentHP > 0 ? "up" : "down", a.maxHP, (unsigned)a.stateFlags & 0xFF, (int)a.index);
+                sig += e;
+            }
+            if (sig != last_sig) {
+                last_sig = sig;
+                std::fprintf(stderr, "[companion] enemy actors (mask bit, HP, max, flags, type):%s\n", sig.c_str());
+            }
+        }
         for (int i = 4; i < 10; i++) {
             // enemyActorsMask is every enemy the formation loaded, including ones not on the
-            // screen: hidden until a script brings them in, and the defeated. Only those shown
-            // (actor flag 0x01, the formation's "visible") with HP left match the battle screen.
+            // screen: hidden until a script brings them in, and the defeated. Those shown
+            // (actor flag 0x01, the formation's "visible") with HP left match the battle screen,
+            // but not all of them: the Heli Gunner, swapped into the Hundred Gunner's actor, is
+            // on screen with flags 0x9C (seen 2026-12-08), so the game's own aiming counts too.
             // allActorsMask is no guide: when a script swaps one enemy for another, it can lag a
             // whole turn behind.
-            if (!(ctx->enemyActorsMask & (1u << i))) continue;
+            const bool aimable = (aim & (1u << i)) || seen_aim[i] != 0;
+            if (!aimable && !(ctx->enemyActorsMask & (1u << i))) continue;
             const battle_actor_vars &a = ctx->actor_vars[i];
-            if (a.maxHP <= 0 || a.currentHP <= 0 || !(a.stateFlags & 0x01)) continue;
+            if (a.maxHP <= 0 || a.currentHP <= 0 || !(aimable || (a.stateFlags & 0x01))) continue;
             // the scene's enemy types (up to 3, 0xB8 bytes each, name first); the actor's
             // index is its type (1.02 US)
             std::string name = a.index < 3 ? ff7_name((const char *)G2H((k_scene_enemies + 0xB8u * a.index)), 32) : "";
