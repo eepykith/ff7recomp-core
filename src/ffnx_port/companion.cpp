@@ -462,6 +462,9 @@ std::string build_snapshot() {
             // the scene's enemy types (up to 3, 0xB8 bytes each, name first); the actor's
             // index is its type (1.02 US)
             std::string name = a.index < 3 ? ff7_name((const char *)G2H((k_scene_enemies + 0xB8u * a.index)), 32) : "";
+            // a scripted stand-in: no name, 1 HP, never offered as a target (the Rufus fight's
+            // actors 6 and 7, seen 2026-12-09, flags 0x85 / 0x84, type 2)
+            if (!aimable && name.empty() && a.maxHP <= 1) continue;
             snprintf(b, sizeof b, "%s{\"slot\":%d,\"name\":\"%s\",\"hp\":%d,\"mhp\":%d,\"lv\":%d,", first ? "" : ",", i - 3,
                      name.c_str(), a.currentHP, a.maxHP, (int)a.level);
             j += b;
