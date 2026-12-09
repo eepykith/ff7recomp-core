@@ -346,6 +346,43 @@ int main(int argc, char **argv) {
         CHECK(slurp(known).find("anims.iro|") == std::string::npos);
     }
 
+    // ---- lastmap's script in a mod (#115): layers 3 and 4 off at the start, the rest kept
+    {
+        namespace fs = std::filesystem;
+        const std::string ld = dir + "/lastmap", mod = ld + "/mods/nt/flevel.lgp";
+        fs::create_directories(mod);
+        std::string sec(32, '\0');
+        sec[2] = 2;                                              // two entities, no music
+        sec += std::string("ray\0\0\0\0\0disp\0\0\0\0", 16);
+        const size_t body = sec.size() + 128;
+        const std::string ray("\xE0\x00\x03\x00\x00", 5);        // another entity's: never touched
+        const std::string disp("\xE4\x00\x03\xE4\x00\x04\xE4\x00\x05\xE0\x00\x03\x00\xE0\x00\x04\x00\xE0\x00\x05\x01\x00", 22);
+        const std::string fixed("\xE4\x00\x03\xE4\x00\x04\xE4\x00\x05\xE0\x00\x05\x01\xE0\x00\x05\x01\xE0\x00\x05\x01\x00", 22);
+        for (size_t o : { body, body + ray.size() })
+            for (int k = 0; k < 32; k++) { sec += (char)(o & 255); sec += (char)(o >> 8); }
+        const std::string tail = "the mod's own scenes";
+        auto put = [&](const std::string &p, const std::string &d) { std::ofstream f(p, std::ios::binary); f.write(d.data(), (std::streamsize)d.size()); };
+        auto get = [](const std::string &p) { std::ifstream f(p, std::ios::binary); return std::string(std::istreambuf_iterator<char>(f), {}); };
+        put(mod + "/lastmap.chunk.1", sec + ray + disp + tail);
+        put(mod + "/md1_1.chunk.1", sec + ray + disp + tail);
+        put(ld + "/mods/profile.xml", "<Profile Language=\"en\"><Mod Path=\"nt\"/></Profile>");
+        char buf[1024];
+        auto served = [&](const char *k) { const char *r = ff7_mods_redirect(k, buf, sizeof buf); return r ? get(r) : std::string("<none>"); };
+        for (int pass = 0; pass < 2; pass++) {                   // the second load writes over the first's copy
+            CHECK(ff7_mods_load((ld + "/mods/profile.xml").c_str(), cache.c_str()) == 0);
+            CHECK(served("direct/flevel.lgp/lastmap.chunk.1") == sec + ray + fixed + tail);
+        }
+        CHECK(served("direct/flevel.lgp/md1_1.chunk.1") == sec + ray + disp + tail);      // other fields: as they are
+        CHECK(get(mod + "/lastmap.chunk.1") == sec + ray + disp + tail);                  // the mod itself: untouched
+        // a disp script that does anything else, and a cut-off file, are served as they are
+        const std::string other = sec + ray + std::string("\xE0\x00\x03\x00\x24\x01\x00\x00", 8);
+        for (const std::string &d : { other, sec.substr(0, 60), std::string("x") }) {
+            put(mod + "/lastmap.chunk.1", d);
+            CHECK(ff7_mods_load((ld + "/mods/profile.xml").c_str(), cache.c_str()) == 0);
+            CHECK(served("direct/flevel.lgp/lastmap.chunk.1") == d);
+        }
+    }
+
     // ---- no profile: nothing redirected
     CHECK(ff7_mods_load((dir + "/missing.xml").c_str(), cache.c_str()) == 0);
     CHECK(ff7_mods_count() == 0 && redirect("data/field/raw.bin") == "<none>");

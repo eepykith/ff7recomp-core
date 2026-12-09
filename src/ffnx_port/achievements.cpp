@@ -7,9 +7,11 @@
 // 0x9C6E4 (from the PS1 cheat codes: gil at 0x9D260 = savemap + 0xB7C). Battle and field engine
 // RAM differ between the versions and is not mirrored (yet).
 //
-// The rcheevos runtime (RetroAchievements' own evaluation library, MIT) evaluates the set; no
-// server, no account: RetroAchievements has not approved this client, and connecting before it
-// does is against their rules. The set is a local file in RA's own local-achievements format
+// The rcheevos runtime (RetroAchievements' own evaluation library, MIT) evaluates the set.
+// Signed in to RetroAchievements (#128, Casual only, as RA allows recomps since Dec 2026), the
+// set is RA's own (achievements/ra-set.txt, written by RetroAchievementsLink.java: only those
+// that read nothing but the mirrored savemap) and unlocks go to ra-pending.txt for the app to
+// send. Otherwise it is the built-in local set. Either is a file in RA's local-achievements format
 // (files/achievements/ff7-local.txt, the built-in set, rewritten at each start; your own
 // additions go in files/achievements/ff7-custom.txt, same format, ids not used by the set):
 //   1.0                      (format version)
@@ -30,16 +32,21 @@
 #include "log.h"
 #include "ff7.h"
 #include "rc_runtime.h"
+#include "audio.h"
 
 namespace {
 
 constexpr uint32_t k_ps1_ram = 0x200000 + 0x400;   // main RAM, then the scratchpad (rcheevos' PS1 map)
 constexpr uint32_t k_ps1_savemap = 0x9C6E4;
 constexpr uint32_t k_savemap_size = 0x10F4;
+constexpr uint32_t k_ps1_field_id = 0x9A05C;   // the current field, u16 (RetroAchievementsLink.MIRRORS)
+constexpr uint32_t k_ps1_music = 0x9A14E;      // the music playing, u16: the PC track + 1, 0 = none
+constexpr uint32_t k_ps1_formation = 0x62F54;  // the battle formation, u16 (scene.bin numbering, as the PC)
+constexpr uint32_t k_ps1_in_battle = 0x62FF9;  // 1 in a battle, else 0 (read as 8 or 16 bits)
 
 uint8_t g_ram[k_ps1_ram];
 rc_runtime_t g_rt;
-bool g_inited, g_loaded, g_in_game;
+bool g_inited, g_loaded, g_in_game, g_ra;
 std::string g_dir;
 
 struct Ach { uint32_t id; std::string memaddr, title, description; unsigned points; };
@@ -148,9 +155,17 @@ void load_set() {
     // the built-in set, written out for the launcher (and as an example of the format)
     const std::string text = k_starter;
     if (FILE *f = fopen((g_dir + "/ff7-local.txt").c_str(), "wb")) { std::fwrite(text.data(), 1, text.size(), f); std::fclose(f); }
-    parse_set(text);
-    parse_set(read_file(g_dir + "/ff7-custom.txt"));
-    for (const std::string &l : { read_file(g_dir + "/unlocks.txt") })
+    // Signed in to RetroAchievements (#128): the launcher wrote RA's own set, only the
+    // achievements whose every read is inside the mirrored savemap (RetroAchievementsLink.java)
+    const std::string ra = read_file(g_dir + "/ra-set.txt");
+    g_ra = !ra.empty();
+    if (g_ra) {
+        parse_set(ra);
+    } else {
+        parse_set(text);
+        parse_set(read_file(g_dir + "/ff7-custom.txt"));
+    }
+    for (const std::string &l : { read_file(g_dir + (g_ra ? "/ra-unlocks.txt" : "/unlocks.txt")) })
         for (const char *p = l.c_str(); *p;) {
             g_unlocked.insert((uint32_t)std::strtoul(p, nullptr, 10));
             const char *eol = std::strchr(p, '\n');
@@ -163,8 +178,8 @@ void load_set() {
         if (r == RC_OK) active++;
         else std::fprintf(stderr, "[achievements] %u \"%s\": condition not understood (%d)\n", a.id, a.title.c_str(), r);
     }
-    std::fprintf(stderr, "[achievements] %zu in the set, %zu unlocked, %d active (local, offline)\n",
-                 g_set.size(), g_unlocked.size(), active);
+    std::fprintf(stderr, "[achievements] %zu in the set, %zu unlocked, %d active (%s)\n",
+                 g_set.size(), g_unlocked.size(), active, g_ra ? "RetroAchievements, Casual" : "local, offline");
 }
 
 const Ach *find(uint32_t id) {
@@ -177,8 +192,13 @@ void unlock(uint32_t id) {
     rc_runtime_deactivate_achievement(&g_rt, id);
     const Ach *a = find(id);
     const char *title = a ? a->title.c_str() : "?";
-    if (FILE *f = fopen((g_dir + "/unlocks.txt").c_str(), "ab")) {
+    if (FILE *f = fopen((g_dir + (g_ra ? "/ra-unlocks.txt" : "/unlocks.txt")).c_str(), "ab")) {
         std::fprintf(f, "%u\t%lld\t%s\n", id, (long long)std::time(nullptr), title);
+        std::fclose(f);
+    }
+    // for RetroAchievements: GameActivity sends these (RetroAchievementsLink.sync, Casual)
+    if (g_ra) if (FILE *f = fopen((g_dir + "/ra-pending.txt").c_str(), "ab")) {
+        std::fprintf(f, "%u\t%lld\n", id, (long long)std::time(nullptr));
         std::fclose(f);
     }
     std::fprintf(stderr, "[achievements] unlocked %u \"%s\"\n", id, title);
@@ -252,6 +272,29 @@ extern "C" void ff7_achievements_frame() {
     if (!in_game) { g_in_game = false; return; }
     // the virtual PS1 RAM: the savemap at its PS1 address
     std::memcpy(g_ram + k_ps1_savemap, (const void *)ff7_externals.savemap, k_savemap_size);
+    // the current field (PS1 0x9A05C, u16): RA's set keys most story achievements to it. The PC
+    // numbers fields as the PS1 does (flevel.lgp maplist: 133 md8_1, 154 mds7pb_1, 183
+    // chrin_1b, 231 blinst_3, ...), so the value is the same.
+    const uint16_t field = common_externals.current_field_id ? *common_externals.current_field_id : 0;
+    std::memcpy(g_ram + k_ps1_field_id, &field, 2);
+    // what is playing (PS1 0x9A14E): RA's set reads it as the PC's track + 1 (the PC table, 0x9684C8:
+    // 12 EARIS, 41 BARRET, 46 FAN2, 59 CRWIN; the set: 13 Aeris' theme, 42 the Barret date, 47 the
+    // victory fanfare, 60 a won chocobo race), 0 when nothing plays
+    // (FFNx plays battle music on channel 1 while the field's waits paused on 0: external_music_resume)
+    const uint32_t track = nxAudioEngine.currentMusicId(1) ? nxAudioEngine.currentMusicId(1) : nxAudioEngine.currentMusicId(0);
+    const uint16_t music = track ? (uint16_t)(track + 1) : 0;
+    std::memcpy(g_ram + k_ps1_music, &music, 2);
+    // the battle (PS1 0x62F54 formation, 0x62FF9 in a battle)
+    const uint16_t formation = ff7_externals.battle_formation_id ? *ff7_externals.battle_formation_id : 0;
+    std::memcpy(g_ram + k_ps1_formation, &formation, 2);
+    g_ram[k_ps1_in_battle] = m->driver_mode == MODE_BATTLE ? 1 : 0;
+    g_ram[k_ps1_in_battle + 1] = 0;
+    static uint16_t last_field = 0xFFFF, last_music = 0xFFFF, last_formation = 0xFFFF;
+    static uint8_t last_battle = 0xFF;
+    if (g_ra && (field != last_field || music != last_music || formation != last_formation || g_ram[k_ps1_in_battle] != last_battle)) {
+        last_field = field; last_music = music; last_formation = formation; last_battle = g_ram[k_ps1_in_battle];
+        std::fprintf(stderr, "[achievements] field %u, music %u, formation %u, battle %u\n", field, music, formation, last_battle);
+    }
     if (!g_in_game) {
         // entering the game from the title screen (a new game or a loaded save): nothing unlocks
         // from the load itself
