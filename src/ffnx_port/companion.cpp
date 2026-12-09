@@ -299,6 +299,10 @@ void savemap_json(std::string &j, const savemap *sm, bool world) {
 }  // namespace
 
 extern "C" void ff7_companion_command(int cmd) { g_command = cmd; }
+// Settings > Display > Screen filter while the game runs (FFNx's screen_filter, cfg.cpp: read
+// from FFNx.toml at boot, used by the post shaders each frame): 0 off, 1 CRT, 2 scanlines, 3 LCD
+extern int screen_filter;
+extern "C" void ff7_set_screen_filter(int f) { screen_filter = f < 0 ? 0 : f > 3 ? 3 : f; }
 extern "C" void ff7_companion_battle_tick();                    // companion_render.cpp
 extern "C" void ff7_boosters_frame();                           // boosters.cpp
 extern "C" void ff7_achievements_frame();                       // achievements.cpp
@@ -320,6 +324,62 @@ void GameHacks::companionToggleSpeedhack() {
 }
 
 namespace {
+// HP as the battle screen tells it, so the panel's numbers and bars move when the damage number
+// comes up, not when the action starts (the battle context's HP drops seconds before).
+//   party    the game's own shown HP (0x44-byte records at 0x9A8B14, HP at +0x38; the battle
+//            window draws from them): it follows the number within a few frames.
+//   enemies  that record trails the number by about 1.7 s (rumble.cpp), so each damage number
+//            (display_battle_damage, 0x5BB410, entering FFNx's effect60 queue: field_10 the
+//            target, field_E the amount) moves the HP shown here by its amount; once the game's
+//            record has caught up, it is the real HP again.
+constexpr uint32_t k_shown_hp = 0x9A8B14 + 0x38, k_shown_stride = 0x44;
+int g_hold[10];               // enemy HP as shown on the panel; -1: not tracking
+unsigned g_hold_key[10];      // formation << 8 | type, + 1, of the enemy it belongs to
+bool g_hold_number[60];       // display_battle_damage in that effect60 slot last frame
+
+int game_shown_hp(int i, int cur, int max) {
+    const int v = *(const uint16_t *)G2H((k_shown_hp + k_shown_stride * i));
+    return v <= max ? v : cur;   // a record not set up for this battle: the real HP
+}
+
+// once per frame on the game thread
+void hp_hold_frame(bool battle) {
+    if (!battle || !ff7_externals.battle_context) {
+        for (int i = 0; i < 10; i++) g_hold[i] = -1;
+        for (int k = 0; k < 60; k++) g_hold_number[k] = false;
+        return;
+    }
+    const battle_ai_context *bc = ff7_externals.battle_context;
+    for (int i = 4; i < 10; i++) {
+        const battle_actor_vars &a = bc->actor_vars[i];
+        const unsigned key = ((unsigned)a.formationID << 8 | a.index) + 1;
+        const int cur = a.currentHP > 0 ? a.currentHP : 0;
+        if (g_hold[i] < 0 || g_hold_key[i] != key || a.maxHP <= 0) { g_hold[i] = cur; g_hold_key[i] = key; continue; }
+        if (game_shown_hp(i, cur, a.maxHP) == cur) g_hold[i] = cur;   // the game's record caught up
+    }
+    for (int k = 0; k < 60; k++) {
+        const bool is = ff7_externals.effect60_array_fn[k] == ff7_externals.display_battle_damage_5BB410;
+        const bool fresh = is && !g_hold_number[k];
+        g_hold_number[k] = is;
+        if (!fresh) continue;
+        const effect60_data &d = ff7_externals.effect60_array_data[k];
+        const int t = d.field_10;
+        if (t < 4 || t >= 10 || g_hold[t] < 0) continue;
+        const int cur = bc->actor_vars[t].currentHP > 0 ? bc->actor_vars[t].currentHP : 0;
+        const int amount = d.field_E > 0 ? d.field_E : 0;
+        // toward the real HP by the number's amount (a heal's number goes up); a number that
+        // shows no amount (a miss) changes nothing
+        if (g_hold[t] > cur) g_hold[t] = std::max(cur, g_hold[t] - amount);
+        else if (g_hold[t] < cur) g_hold[t] = std::min(cur, g_hold[t] + amount);
+    }
+}
+
+int shown_hp(int i, int cur, int max) {
+    if (cur < 0) cur = 0;
+    if (i < 3) return game_shown_hp(i, cur, max);
+    return i >= 4 && i < 10 && g_hold[i] >= 0 && g_hold[i] <= max ? g_hold[i] : cur;
+}
+
 std::string build_snapshot() {
     if (!ff7_externals.savemap) return "{\"ready\":0}";
     struct game_mode *gm = getmode_cached();
@@ -394,7 +454,7 @@ std::string build_snapshot() {
         int atb = -1;
         if (battle) {
             const battle_actor_vars &a = ff7_externals.battle_context->actor_vars[slot];
-            if (a.maxHP > 0) { hp = (unsigned)a.currentHP; mhp = (unsigned)a.maxHP; mp = a.currentMP; mmp = a.maxMP; }
+            if (a.maxHP > 0) { hp = (unsigned)shown_hp(slot, a.currentHP, a.maxHP); mhp = (unsigned)a.maxHP; mp = a.currentMP; mmp = a.maxMP; }
             atb = *(const uint16_t *)G2H((k_atb + k_atb_stride * slot));
         }
         snprintf(b, sizeof b, "%s{\"name\":\"%s\",\"id\":%u,\"lv\":%d,\"hp\":%u,\"mhp\":%u,\"mp\":%u,\"mmp\":%u,\"limit\":%u,\"limlv\":%d,\"atb\":%d",
@@ -458,7 +518,12 @@ std::string build_snapshot() {
             const bool aimable = (aim & (1u << i)) || seen_aim[i] != 0;
             if (!aimable && !(ctx->enemyActorsMask & (1u << i))) continue;
             const battle_actor_vars &a = ctx->actor_vars[i];
-            if (a.maxHP <= 0 || a.currentHP <= 0 || !(aimable || (a.stateFlags & 0x01))) continue;
+            // A fallen enemy stays listed (0 HP: dimmed, not offered as a target) until its death
+            // animation ends: flags 0x18 stay set through the dissolve and clear when it is gone
+            // (0x1D -> 0x05, 0x9D -> 0x85, 0xDD -> 0xC5, seen 2026-12-09). Without this the
+            // panel cleared it the moment its HP hit 0, before the dissolve began.
+            const bool dissolving = a.currentHP <= 0 && (a.stateFlags & 0x18);
+            if (a.maxHP <= 0 || (a.currentHP <= 0 && !dissolving) || !(aimable || (a.stateFlags & 0x01))) continue;
             // the scene's enemy types (up to 3, 0xB8 bytes each, name first); the actor's
             // index is its type (1.02 US)
             std::string name = a.index < 3 ? ff7_name((const char *)G2H((k_scene_enemies + 0xB8u * a.index)), 32) : "";
@@ -466,7 +531,7 @@ std::string build_snapshot() {
             // actors 6 and 7, seen 2026-12-09, flags 0x85 / 0x84, type 2)
             if (!aimable && name.empty() && a.maxHP <= 1) continue;
             snprintf(b, sizeof b, "%s{\"slot\":%d,\"name\":\"%s\",\"hp\":%d,\"mhp\":%d,\"lv\":%d,", first ? "" : ",", i - 3,
-                     name.c_str(), a.currentHP, a.maxHP, (int)a.level);
+                     name.c_str(), shown_hp(i, a.currentHP, a.maxHP), a.maxHP, (int)a.level);
             j += b;
             if (a.index < 3) enemy_details(j, (const uint8_t *)G2H((k_scene_enemies + 0xB8u * a.index)), a.statusMask);
             j.back() = '}';
@@ -489,6 +554,10 @@ extern "C" void ff7_companion_frame() {
     if (ff7_platform_pad_frame) ff7_platform_pad_frame();
     ff7_companion_battle_tick();
     ff7_bm_tick();
+    {
+        struct game_mode *m = getmode_cached();
+        hp_hold_frame(m && m->driver_mode == MODE_BATTLE);
+    }
     ff7_boosters_frame();
     ff7_achievements_frame();
     int cmd = g_command.exchange(0);
