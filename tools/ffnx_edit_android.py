@@ -2182,6 +2182,33 @@ EDITS = [
      '\t\t\t\telse memset((void *)(uintptr_t)ff7r_battle_shadow_va, 0x90, sizeof(ff7r_battle_shadow_orig));\n'
      '\t\t\t}\n'
      '\t\t}\n'),
+    # GitHub #116: a sound played again on its channel while it still sounds reused its cached
+    # stream, whose one decoder then fed two voices: each got half the sound (cut short), and the
+    # one that met the end of the data first never counted as ended, a silent voice for good. They
+    # pile up on a channel that repeats a sound (Knights of the Round) until they crowd out new ones.
+    # The old voice is stopped first (the game's own buffers start over too), and a stream with
+    # nothing more to give has ended.
+    ('audio.cpp',
+     '\tif (cached && stream->mStream->loop_flag && _engine.isValidVoiceHandle(options->handle)) return true;\n',
+     '\tif (cached && stream->mStream->loop_flag && _engine.isValidVoiceHandle(options->handle)) return true;\n'
+     '#ifdef FFNX_ANDROID\n'
+     '\tif (cached) _engine.stopAudioSource(*stream);   // FF7Recomp (#116)\n'
+     '\t{   // FF7Recomp (#116): ff7.log shows it when sounds pile up\n'
+     '\t\tstatic uint32_t logged;\n'
+     '\t\tconst unsigned voices = _engine.getVoiceCount();\n'
+     '\t\tif (voices >= 40 && (!logged || frame_counter - logged > 1800))\n'
+     '\t\t{\n'
+     '\t\t\tlogged = frame_counter ? frame_counter : 1;\n'
+     '\t\t\tfprintf(stderr, "[audio] %u sounds playing at once (%u heard)\\n", voices, _engine.getActiveVoiceCount());\n'
+     '\t\t}\n'
+     '\t}\n'
+     '#endif\n'),
+    ('audio/vgmstream/vgmstream.cpp',
+     '\t\tmOffset += sample_count;\n',
+     '\t\tmOffset += sample_count;\n'
+     '#ifdef FFNX_ANDROID\n'
+     '\t\tif (sample_count <= 0 && aSamplesToRead > 0 && !(mFlags & AudioSourceInstance::LOOPING)) mOffset = mParent->mSampleCount;   // FF7Recomp (#116): the data ran out, so it has ended\n'
+     '#endif\n'),
     # GitHub #116: with a sound mod (Cosmo Memory), the battle swirl and Knights of the Round went
     # silent or were cut short, and once it happened it stayed so until the game was restarted.
     # Channel 6 (effects started by ff7_sfx_load_and_play_with_speed and the game's channel-6

@@ -19,6 +19,12 @@ typedef struct { const char *name; recomp_func_t fn; } ff7_com_method;  /* fn NU
 
 /* Build a vtable (guest memory) from `count` methods. Names must outlive the run. */
 uint32_t ff7_com_vtable(const ff7_com_method *methods, int count);
+/* Register the methods' shims without making a vtable (a save state may hold one this run has
+ * not made yet). */
+void ff7_com_register(const ff7_com_method *methods, int count);
+/* The interfaces seen so far: their methods, NULL past the last one (save states recognise
+ * their vtables in game memory by these). */
+const ff7_com_method *ff7_com_interface(int i, int *count);
 /* A new object: [vtable][refcount = 1][state_size bytes of zeroed state]. */
 uint32_t ff7_com_new(uint32_t vtable, uint32_t state_size);
 /* Object state: the bytes after vtable and refcount. */
