@@ -31,6 +31,8 @@ extern const win32hle_shim ff7_ddraw[];
 extern const win32hle_shim ff7_dsound[];
 extern const win32hle_shim ff7_msacm[];
 extern const win32hle_shim ff7_dinput[];
+uint32_t ff7_timer_kill(uint32_t id);             /* src/hle/ff7_winmm.c: timeKillEvent on the game's timers */
+uint32_t ff7_timer_running(void);                 /* the id of the timer whose callback runs, 0 = none */
 int ff7_virtual_init(uint32_t lo, uint32_t hi);   /* the VirtualAlloc range (ff7_boot.c picks it) */
 void ff7_virtual_range(uint32_t *lo, uint32_t *hi);
 /* Save states (src/host/ff7_savestate.c) */

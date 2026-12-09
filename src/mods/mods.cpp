@@ -1484,6 +1484,12 @@ extern "C" unsigned ff7_mods_count(void) {
 }
 
 static thread_local unsigned g_redirect_skip = 0;   // ff7_mods_redirect_nth
+static bool g_keep_post_shaders = false;            // GitHub #132, under g.lock
+
+extern "C" void ff7_mods_keep_post_shaders(int on) {
+    std::lock_guard<std::mutex> lk(g.lock);
+    g_keep_post_shaders = on != 0;
+}
 
 extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned n) {
     if (!rel_in || !n) return nullptr;
@@ -1494,6 +1500,9 @@ extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned
     // where the fade that keeps a model's shadow off the floors below it (stacked fields such as
     // Fort Condor's shop) exists only for Direct3D 11: their Vulkan copy has none.
     if (rel.compare(0, 8, "shaders/") == 0 && rel.find("ffnx.field.shadow.") != std::string::npos) return nullptr;
+    // GitHub #132: a shader mod (PSX Battle Shadows) ships all of FFNx's shaders, the post ones
+    // too, without our Sharpen and CRT filter: both did nothing with it.
+    if (g_keep_post_shaders && rel.compare(0, 18, "shaders/ffnx.post.") == 0) return nullptr;
     // The folders 7th Heaven watches, most specific first (GameLauncher MonitorPaths: the
     // data folder and FFNx's texture folder, then Settings.ExtraFolders -- FFNx's direct/
     // (LGP entries: a mod's char/x.hrc is read as direct/char/x.hrc), music/, sfx/, ... --

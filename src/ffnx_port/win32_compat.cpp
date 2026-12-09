@@ -71,37 +71,11 @@ void OutputDebugStringA(LPCSTR s) { fputs(s, stderr); }
 DWORD timeGetTime(void) { return GetTickCount(); }
 MMRESULT timeBeginPeriod(UINT) { return 0; }
 MMRESULT timeEndPeriod(UINT) { return 0; }
-// Multimedia timers: FFNx's sfx uses one for fades. A detached thread per timer that
-// calls back on schedule (periodic or once) until killed.
-struct mm_timer { UINT id, delay; LPTIMECALLBACK cb; DWORD_PTR user; UINT flags; volatile bool alive; };
-static std::mutex g_timer_lock;
-static mm_timer *g_timers[64];
-static void *mm_timer_thread(void *arg) {
-    mm_timer *t = static_cast<mm_timer *>(arg);
-    do {
-        usleep(t->delay * 1000u);
-        if (!t->alive) break;
-        t->cb(t->id, 0, t->user, 0, 0);
-    } while (t->alive && (t->flags & TIME_PERIODIC));
-    return nullptr;
-}
-MMRESULT timeSetEvent(UINT delay, UINT, LPTIMECALLBACK cb, DWORD_PTR user, UINT flags) {
-    std::lock_guard<std::mutex> lk(g_timer_lock);
-    for (UINT i = 0; i < 64; i++) if (!g_timers[i]) {
-        mm_timer *t = new mm_timer{ i + 1, delay ? delay : 1, cb, user, flags, true };
-        g_timers[i] = t;
-        pthread_t th; pthread_create(&th, nullptr, mm_timer_thread, t); pthread_detach(th);
-        return t->id;
-    }
-    return 0;
-}
-MMRESULT timeKillEvent(UINT id) {
-    std::lock_guard<std::mutex> lk(g_timer_lock);
-    if (id == 0 || id > 64 || !g_timers[id - 1]) return 1;
-    g_timers[id - 1]->alive = false;   // the thread exits on its next wake; the record is leaked deliberately
-    g_timers[id - 1] = nullptr;
-    return 0;
-}
+// Multimedia timers: FFNx only kills one, and it is the game's (its replacement of the function
+// that ends the channel-6 sound timer). This used to look in a table of FFNx's own, so that timer
+// ran on and stopped every later channel-6 sound within 80 ms (#116).
+uint32_t ff7_timer_kill(uint32_t id);      // src/hle/ff7_winmm.c
+MMRESULT timeKillEvent(UINT id) { return ff7_timer_kill(id); }
 void GetLocalTime(LPSYSTEMTIME st) {
     struct timeval tv; gettimeofday(&tv, nullptr); struct tm t; time_t s = tv.tv_sec; localtime_r(&s, &t);
     st->wYear = (WORD)(t.tm_year + 1900); st->wMonth = (WORD)(t.tm_mon + 1); st->wDayOfWeek = (WORD)t.tm_wday; st->wDay = (WORD)t.tm_mday;

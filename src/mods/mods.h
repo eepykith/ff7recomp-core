@@ -34,6 +34,10 @@ int ff7_mods_load(const char *profile_path, const char *cache_dir);
  * replaces it, write the host path of the replacement into buf and return buf; else NULL. */
 const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n);
 
+/* 1: FFNx's post shaders (shaders/FFNx.post.*) stay ours whatever the mods replace: they draw
+ * Sharpen and the CRT filter, which a mod's copy does not have (#132). 0 (default): as any file. */
+void ff7_mods_keep_post_shaders(int on);
+
 /* The mod cache's counted size in bytes while a size limit is set (<files>/modcache.txt
  * "limit_mb=N", issue #75), else 0. */
 unsigned long long ff7_mods_cache_bytes(void);
