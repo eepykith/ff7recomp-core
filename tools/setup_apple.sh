@@ -45,4 +45,5 @@ python3 -I "$CORE/tools/ffnx_port.py" overrides
 python3 -I "$CORE/tools/ffnx_edit_android.py"
 bash "$CORE/tools/fetch_deps.sh"
 bash "$CORE/tools/apple/apply.sh"
+bash "$CORE/tools/apple/build_librashader.sh"   # RetroArch shader presets (#114): needs rustup
 echo "Engine ready for Apple builds under $EXT"

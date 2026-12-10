@@ -205,6 +205,28 @@ if(APPLE)
   endif()
 endif()
 
+# FF7_IOS_SLANG: RetroArch shader presets on Metal through librashader (GitHub #114;
+# tools/apple/build_librashader.sh). Objective-C++, so a library of its own without FFNx's prelude.
+# The librashader archive for this SDK is copied beside the other libraries as liblibrashader.a.
+if(APPLE)
+  if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
+    set(FF7_LIBRASHADER_TARGET aarch64-apple-ios-sim)
+  else()
+    set(FF7_LIBRASHADER_TARGET aarch64-apple-ios)
+  endif()
+  set(FF7_LIBRASHADER_DIR "${FF7_ROOT}/build/librashader")
+  if(NOT EXISTS "${FF7_LIBRASHADER_DIR}/${FF7_LIBRASHADER_TARGET}/liblibrashader.a")
+    message(FATAL_ERROR "librashader not built: bash tools/apple/build_librashader.sh ${FF7_LIBRASHADER_TARGET}")
+  endif()
+  add_library(ff7_slang STATIC "${FF7_ROOT}/src/apple/slang_metal.mm")
+  target_include_directories(ff7_slang PRIVATE "${FF7_LIBRASHADER_DIR}/include")
+  target_compile_options(ff7_slang PRIVATE -fobjc-arc)
+  set_target_properties(ff7_slang PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  configure_file("${FF7_LIBRASHADER_DIR}/${FF7_LIBRASHADER_TARGET}/liblibrashader.a"
+                 "${CMAKE_BINARY_DIR}/liblibrashader.a" COPYONLY)
+  target_link_libraries(ffnx PUBLIC ff7_slang "${CMAKE_BINARY_DIR}/liblibrashader.a")
+endif()
+
 # FF7_IOS_ORIGINAL_PACING
 if(APPLE)
   target_sources(ffnx PRIVATE "${FF7_ROOT}/src/apple/original_pacing.cpp")
