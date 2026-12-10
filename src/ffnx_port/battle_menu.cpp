@@ -339,8 +339,8 @@ std::string ff7_bm_json() {
         j += "]}";
     }
     if (st == 0) {
-        snprintf(b, sizeof b, ",\"tgt\":{\"cur\":%u,\"mode\":%u,\"mask\":%u}", rd<uint8_t>(k_tgt_actor), rd<uint8_t>(k_tgt_mode),
-                 rd<uint16_t>(k_tgt_mask));
+        snprintf(b, sizeof b, ",\"tgt\":{\"cur\":%u,\"mode\":%u,\"mask\":%u,\"flags\":%u}", rd<uint8_t>(k_tgt_actor), rd<uint8_t>(k_tgt_mode),
+                 rd<uint16_t>(k_tgt_mask), rd<uint16_t>(k_tgt_flags));
         j += b;
     }
     if (g.goal != G_NONE) j += ",\"busy\":1";
