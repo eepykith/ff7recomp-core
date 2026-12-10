@@ -22,11 +22,25 @@ extern "C" {
 //                  24 enemy skills, 8 bytes each (attack index first, 0xFF empty; MP cost +1)
 //   0xDC20A0 + 0x700 * slot  the slot's cursors, 0x38 bytes each: +0 commands, +0x38 Item,
 //                  +0x70 Magic, +0xA8 Summon, +0xE0 E.Skill, +0x118 Limit; in each +0 column,
-//                  +4 row (on screen), +8 columns, +0xC rows shown, +0x14 first row shown
+//                  +4 row (on screen), +8 columns, +0xC rows shown, +0x14 first row shown,
+//                  +0x1C rows in all, +0x24 the scroll's pixel offset, +0x30 a scroll playing
+//                  (1 up, 2 down; OK waits for 0). The menus' one cursor routine (0x6F4DB2)
+//                  moves only these, and OK reads them as they are: the entry is
+//                  (first row + row) * columns + column (Magic, 0x6D9C37); commands col, row.
 //   0x9AC354  320 battle items of 6 bytes: id (u16), count, target flags, restrictions
 //                  (bit 1: not usable in battle), -
 //   targets:  0xDC3C9C u8 the actor the hand is on (0-2 party, 4-9 enemies), 0xDC3C90 u8 the
-//             targeting mode, 0xDC3C60 u16 the actors that can be chosen
+//             targeting mode, 0xDC3C60 u16 the actors that can be chosen. The hand itself is
+//             0xDC3C94 (where the set-up, 0x6E5DC0, starts it) and 0xDC3C98 (what the game's
+//             moves change, 0x6E6913-0x6E6AF6), each copied to 0xDC3C9C; a move writes nothing
+//             else. Mode 0 is one target, 1 the whole party, 2 all enemies (| 4 everyone).
+//             0xDC3C84 is the action's target flags: 8 L1 / R1 switch one / all, 0x40 the hand
+//             stays where it is. (As FF7Recomp for Android sets the hand for its D-pad.)
+//   0x7C2AD0  16 bytes, the members whose ATB is full in the order they get the menu (0xFF ends),
+//             the one choosing first. Triangle (0x6DB1DB) moves the first to the end (0x43758A:
+//             0x437481 takes it out, 0x437420 adds it back) and closes the menu; the next one in
+//             line gets it (0x6D8D72).
+#include <algorithm>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -47,9 +61,12 @@ constexpr uint32_t k_state = 0x91EF9C, k_slot = 0xDC3C7C;
 constexpr uint32_t k_rec = 0xDBA498, k_rec_stride = 0x440;
 constexpr uint32_t k_cur = 0xDC20A0, k_cur_stride = 0x700;
 constexpr uint32_t k_items = 0x9AC354;
+constexpr uint32_t k_ready = 0x7C2AD0;   // the ready line, 16 bytes
 constexpr uint32_t k_tgt_actor = 0xDC3C9C, k_tgt_mode = 0xDC3C90, k_tgt_mask = 0xDC3C60;
+constexpr uint32_t k_tgt_start = 0xDC3C94, k_tgt_index = 0xDC3C98, k_tgt_flags = 0xDC3C84;
 
 template <class T> T rd(uint32_t a) { T v; std::memcpy(&v, (const void *)G2H(a), sizeof v); return v; }
+template <class T> void wr(uint32_t a, T v) { std::memcpy((void *)G2H(a), &v, sizeof v); }
 
 // FF7 text to JSON-safe UTF-8 (accented letters kept, #111; control bytes dropped)
 std::string ff7_text(const char *s, size_t n) { return ff7text::to_utf8(s, n); }
@@ -114,7 +131,7 @@ bool list_block(int st, uint32_t *block) {
 
 // ---- steering ---------------------------------------------------------------------------
 constexpr unsigned short PAD_UP = 0x0001, PAD_DOWN = 0x0002, PAD_LEFT = 0x0004, PAD_RIGHT = 0x0008;
-constexpr unsigned short PAD_OK = 0x2000, PAD_CANCEL = 0x1000, PAD_TRIANGLE = 0x8000;
+constexpr unsigned short PAD_OK = 0x2000, PAD_CANCEL = 0x1000, PAD_TRIANGLE = 0x8000, PAD_R1 = 0x0200;
 // A press is held up to k_hold frames, then released for k_gap before the next step. As soon as
 // the press shows (the window, the slot, a cursor or the hand moved) it is let go, and the gap
 // is only k_gap_moved: the release the game needs to see the next press as new. So a step takes
@@ -125,7 +142,7 @@ constexpr int k_hold = 4, k_gap = 7, k_gap_moved = 2, k_max_steps = 90;   // ~16
 // for about 4 seconds.
 constexpr int k_settle = 20, k_final_tries = 12;
 
-enum Goal { G_NONE, G_CMD, G_CHANGE, G_DEFEND, G_LIST, G_TARGET, G_BACK, G_SWITCH = 8 };
+enum Goal { G_NONE, G_CMD, G_CHANGE, G_DEFEND, G_LIST, G_TARGET, G_BACK, G_SWITCH = 8, G_CONFIRM = 9 };
 struct Steer {
     Goal goal = G_NONE;
     int a = 0, b = 0;          // G_CMD: column, row; G_LIST: index; G_TARGET: actor
@@ -136,6 +153,8 @@ struct Steer {
     int fin_st = 0, fin_slot = 0, fin_tries = 0;
     int pend_from = -1, pend_dir = -1, target_presses = 0;   // G_TARGET: the press awaiting its result
     bool forgot = false;       // G_TARGET: the dead ends were forgotten once
+    bool jumped = false;       // G_TARGET: the hand was put on the target directly
+    int toggles = 0;           // G_TARGET: R1 presses from all to one
     uint32_t sig = 0;          // the menu as it was when the held press began
     bool moved = false;        // the held press showed before its hold ran out
 } g;
@@ -176,11 +195,40 @@ void press(unsigned short b, bool fin) {
     if (fin) { g.fin_st = rd<int16_t>(k_state); g.fin_slot = rd<uint8_t>(k_slot); }
 }
 
+// Put a cursor block straight on a column and row: row is on screen (the commands), or
+// list_row is a row of the whole list, scrolled into view as little as it takes. Not while a
+// scroll plays (OK waits for it anyway) or with a row that isn't there. Sets g.jumped.
+bool jump_cursor(int slot, uint32_t block, int col, int row, int list_row) {
+    const uint32_t b = k_cur + k_cur_stride * (uint32_t)slot + block;
+    if (rd<uint32_t>(b + 0x30) != 0) return false;
+    uint32_t top = rd<uint32_t>(b + 0x14);
+    if (list_row >= 0) {
+        const int shown = (int)rd<uint32_t>(b + 0xC), all = (int)rd<uint32_t>(b + 0x1C);
+        const int cols = (int)rd<uint32_t>(b + 8);
+        if (shown <= 0 || shown > 16 || list_row >= all || cols <= 0 || col >= cols) return false;
+        int t = (int)top;
+        if (list_row < t) t = list_row;
+        else if (list_row >= t + shown) t = list_row - shown + 1;
+        t = std::max(0, std::min(t, std::max(0, all - shown)));
+        top = (uint32_t)t;
+        row = list_row - t;
+        if (row < 0 || row >= shown) return false;
+    }
+    g.jumped = true;
+    wr<uint32_t>(b, (uint32_t)col);
+    wr<uint32_t>(b + 4, (uint32_t)row);
+    wr<uint32_t>(b + 0x14, top);
+    wr<uint32_t>(b + 0x24, 0);
+    ffnx_info("battle menu: cursor %X to column %d, row %d (first row %u) directly\n", block, col, row, top);
+    return true;
+}
+
 }  // namespace
 
 // From CompanionView (any thread): kind 1 command (a column, b row), 2 Change, 3 Defend,
 // 4 list entry (a index, b the window it was tapped in), 5 target (a actor), 6 Back,
-// 8 switch to party slot a (Triangle, once per ready member in between).
+// 8 switch to party slot a (Triangle, once per ready member in between), 9 OK on the targets
+// as they are aimed (one, a whole side or everyone).
 extern "C" void ff7_bm_tap(int kind, int a, int b) {
     Steer s;
     s.goal = (Goal)kind; s.a = a; s.b = b; s.state = b;
@@ -337,6 +385,7 @@ extern "C" void ff7_bm_tick() {
     const int st = rd<int16_t>(k_state);
     const int slot = rd<uint8_t>(k_slot);
     if (s.goal == G_BACK) { press(PAD_CANCEL, true); return; }
+    if (s.goal == G_CONFIRM) { if (st == 0) press(PAD_OK, true); else s.goal = G_NONE; return; }
     if (s.goal == G_SWITCH) {
         // Triangle hands the menu to the next member whose ATB is full; one press at a time, each
         // waited for (the slot changes, or k_hold + k_gap frames), until it is the tapped one.
@@ -348,6 +397,30 @@ extern "C" void ff7_bm_tick() {
             return;
         }
         if (++s.target_presses > 4) { ffnx_info("battle menu: slot %d didn't come up\n", s.a); s.goal = G_NONE; return; }
+        // Straight there: put the tapped member second in the ready line, so the one Triangle
+        // press (the game's own, with its sound) hands it the menu. Only a member already in
+        // the line (ATB full) and only once; otherwise Triangle goes round as before.
+        if (!s.jumped) {
+            uint8_t line[16];
+            std::memcpy(line, (const void *)G2H(k_ready), sizeof line);
+            int at = -1, n = 0;
+            while (n < 16 && line[n] != 0xFF) { if (line[n] == s.a) at = n; ++n; }
+            if (at > 1 && line[0] == slot) {
+                const uint8_t who = line[at];
+                std::memmove(line + 2, line + 1, (size_t)(at - 1));
+                line[1] = who;
+                std::memcpy((void *)G2H(k_ready), line, sizeof line);
+                s.jumped = true;
+                ffnx_info("battle menu: slot %d moved up the ready line (from %d)\n", s.a, at);
+            } else if (at == 1) s.jumped = true;
+            else if (at < 0) {
+                // not in the line (ATB not full): Triangle would only hand the menu round the
+                // others, so nothing is pressed (slot 2 tapped three times while filling, 2026-12-10)
+                ffnx_info("battle menu: slot %d isn't ready yet\n", s.a);
+                s.goal = G_NONE;
+                return;
+            }
+        }
         press(PAD_TRIANGLE, false);
         return;
     }
@@ -361,6 +434,8 @@ extern "C" void ff7_bm_tick() {
         if (st == 3) { press(PAD_LEFT, false); return; }
         if (st != 1) { s.goal = G_NONE; return; }
         const Cursor c = cursor(slot, 0);
+        // straight there, as the cursor routine would set it; OK next frame if it stayed
+        if (!s.jumped && ((int)c.col != s.a || (int)c.row != s.b) && jump_cursor(slot, 0, s.a, s.b, -1)) return;
         if ((int)c.col < s.a) { press(PAD_RIGHT, false); return; }
         if ((int)c.col > s.a) { press(PAD_LEFT, false); return; }
         if ((int)c.row < s.b) { press(PAD_DOWN, false); return; }
@@ -383,6 +458,7 @@ extern "C" void ff7_bm_tick() {
         const int cols = c.cols ? (int)c.cols : 1;
         const int want_row = s.a / cols, want_col = s.a % cols;
         const int row = (int)(c.top + c.row);
+        if (!s.jumped && (row != want_row || (int)c.col != want_col) && jump_cursor(slot, block, want_col, -1, want_row)) return;
         if (row < want_row) { press(PAD_DOWN, false); return; }
         if (row > want_row) { press(PAD_UP, false); return; }
         if ((int)c.col < want_col) { press(PAD_RIGHT, false); return; }
@@ -410,8 +486,27 @@ extern "C" void ff7_bm_tick() {
             else if (++g_hand.nothing[f][d] >= 2) g_hand.edge[f][d] = (int8_t)f;   // twice: a dead end (or blocked)
             s.pend_from = s.pend_dir = -1;
         }
+        const unsigned mode = rd<uint8_t>(k_tgt_mode), flags = rd<uint16_t>(k_tgt_flags);
+        // aimed at a whole side, and the action can switch (an All-linked spell starts that way):
+        // R1 to one target first
+        if ((mode & 3) && (flags & 8)) {
+            if (++s.toggles > 6) { s.goal = G_NONE; return; }
+            press(PAD_R1, false);
+            return;
+        }
+        // One target, one the game lets you choose, and a hand that may move: put the hand there
+        // as the game's moves do, then OK on the next frame if it stayed. If the game put it
+        // back, walk there as below.
+        if (!s.jumped && cur != s.a && !(mode & 3) && (mask >> s.a & 1u) && !(flags & 0x40)) {
+            s.jumped = true;
+            wr<uint8_t>(k_tgt_start, (uint8_t)s.a);
+            wr<uint8_t>(k_tgt_index, (uint8_t)s.a);
+            wr<uint8_t>(k_tgt_actor, (uint8_t)s.a);
+            return;
+        }
         if (cur == s.a) {
             if (s.target_presses > 0) ffnx_info("battle menu: on target %d after %d presses\n", s.a, s.target_presses);
+            else if (s.jumped) ffnx_info("battle menu: on target %d directly\n", s.a);
             press(PAD_OK, true);
             return;
         }

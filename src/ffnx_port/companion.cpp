@@ -452,15 +452,25 @@ std::string build_snapshot() {
         if (hp > mhp) mhp = c.base_hp;
         if (mp > mmp) mmp = c.base_mp;
         int atb = -1;
+        bool queued = false;
         if (battle) {
             const battle_actor_vars &a = ff7_externals.battle_context->actor_vars[slot];
             if (a.maxHP > 0) { hp = (unsigned)shown_hp(slot, a.currentHP, a.maxHP); mhp = (unsigned)a.maxHP; mp = a.currentMP; mmp = a.maxMP; }
             atb = *(const uint16_t *)G2H((k_atb + k_atb_stride * slot));
+            // Queued: ATB full, but out of the ready line (0x7C2AD0, battle_menu.cpp), so a
+            // command is chosen and waits its turn; the bar stays full until the action plays.
+            if (atb >= 0xFF00 && a.currentHP > 0) {
+                const uint8_t *line = (const uint8_t *)G2H(0x7C2AD0u);
+                bool in_line = false;
+                for (int k = 0; k < 16 && line[k] != 0xFF; k++) if (line[k] == slot) in_line = true;
+                queued = !in_line;
+            }
         }
         snprintf(b, sizeof b, "%s{\"name\":\"%s\",\"id\":%u,\"lv\":%d,\"hp\":%u,\"mhp\":%u,\"mp\":%u,\"mmp\":%u,\"limit\":%u,\"limlv\":%d,\"atb\":%d",
                  first ? "" : ",", ff7_name(c.name, sizeof c.name).c_str(), id, (int)(unsigned char)c.level,
                  hp, mhp, mp, mmp, (unsigned)c.current_limit_bar, (int)c.current_limit_level, atb);
         j += b;
+        if (queued) j += ",\"queued\":1";
         const unsigned acc = (unsigned char)c.field_1E;
         j += ",\"wpn\":\"" + ktext(k_txt_weapons, (unsigned char)c.equipped_weapon) + "\",\"arm\":\"" +
              ktext(k_txt_armor, (unsigned char)c.equipped_armor) + "\",\"acc\":\"" +
@@ -524,6 +534,12 @@ std::string build_snapshot() {
             // panel cleared it the moment its HP hit 0, before the dissolve began.
             const bool dissolving = a.currentHP <= 0 && (a.stateFlags & 0x18);
             if (a.maxHP <= 0 || (a.currentHP <= 0 && !dissolving) || !(aimable || (a.stateFlags & 0x01))) continue;
+            // An enemy that ran away (the Prowler) keeps its HP, but every bit of the shown ones
+            // (0x01, 0x04, 0x08, 0x10) clears: 0x5D -> 0x40, 0x1D -> 0x00 (seen 2026-12-10). It
+            // is gone from the screen and the game no longer lets anyone aim at it, so it goes
+            // from the panel too, however it was aimed at before. (The swapped-in Heli Gunner
+            // keeps 0x1C.)
+            if (a.currentHP > 0 && !(a.stateFlags & 0x1D) && !(aim & (1u << i))) continue;
             // the scene's enemy types (up to 3, 0xB8 bytes each, name first); the actor's
             // index is its type (1.02 US)
             std::string name = a.index < 3 ? ff7_name((const char *)G2H((k_scene_enemies + 0xB8u * a.index)), 32) : "";
