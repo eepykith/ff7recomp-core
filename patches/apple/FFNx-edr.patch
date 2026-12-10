@@ -1,0 +1,164 @@
+diff --git a/src/cfg.h b/src/cfg.h
+index 1a13635..2c610bf 100644
+--- a/src/cfg.h
++++ b/src/cfg.h
+@@ -176,6 +176,7 @@ extern std::string data_drive;
+ extern bool enable_ntscj_gamut_mode;
+ extern bool crt_filter;   // FF7Recomp
+ extern int screen_filter;   // FF7Recomp: 0 off, 1 CRT, 2 scanlines, 3 LCD grid
++extern bool enable_edr;   // FF7Recomp (Apple): HDR highlights on an EDR screen
+ extern long external_music_volume;
+ extern long external_sfx_volume;
+ extern long external_voice_volume;
+diff --git a/src/cfg.cpp b/src/cfg.cpp
+index 09e7657..c7c68f0 100644
+--- a/src/cfg.cpp
++++ b/src/cfg.cpp
+@@ -156,6 +156,7 @@ std::string data_drive;
+ bool enable_ntscj_gamut_mode;
+ bool crt_filter;   // FF7Recomp
+ int screen_filter;   // FF7Recomp
++bool enable_edr;   // FF7Recomp (Apple)
+ long external_music_volume;
+ long external_sfx_volume;
+ float ff7r_sfx_boost = 1.0f;   // FF7Recomp (#80)
+@@ -334,6 +335,7 @@ void read_cfg()
+ 	enable_ntscj_gamut_mode = config["enable_ntscj_gamut_mode"].value_or(false);
+ 	crt_filter = config["crt_filter"].value_or(false);   // FF7Recomp
+ 	screen_filter = config["screen_filter"].value_or(crt_filter ? 1 : 0);   // FF7Recomp
++	enable_edr = config["enable_edr"].value_or(false);   // FF7Recomp (Apple)
+ 	external_music_volume = config["external_music_volume"].value_or(-1);
+ 	external_sfx_volume = config["external_sfx_volume"].value_or(-1);
+ 	external_voice_volume = config["external_voice_volume"].value_or(-1);
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index 3053da4..d6e2b33 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -121,6 +121,17 @@ uint32_t Renderer::createBGRA(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+     return ((b & 0xff) << 24) + ((g & 0xff) << 16) + ((r & 0xff) << 8) + (a & 0xff);
+ }
+ 
++#if defined(__APPLE__)
++// FF7Recomp: the screen's EDR headroom now (UIScreen.currentEDRHeadroom: 1 is SDR white; the
++// iOS app updates it each display frame), for the post shaders' HDR highlights. Weak: 1 elsewhere.
++extern "C" __attribute__((weak)) float ff7_platform_edr_headroom(void);
++static float ff7r_edr_headroom()
++{
++    const float h = ff7_platform_edr_headroom ? ff7_platform_edr_headroom() : 1.0f;
++    return h > 1.0f ? (h < 8.0f ? h : 8.0f) : 1.0f;
++}
++#endif
++
+ void Renderer::setCommonUniforms()
+ {
+     internalState.VSFlags = {
+@@ -148,8 +159,14 @@ void Renderer::setCommonUniforms()
+     if (uniform_log) ffnx_trace("%s: FSMiscFlags XYZW(isMovieFullRange %f, isMovieYUV %f, modulateAlpha %f, isMovie %f)\n", __func__, internalState.FSMiscFlags[0], internalState.FSMiscFlags[1], internalState.FSMiscFlags[2], internalState.FSMiscFlags[3]);
+ 
+     internalState.FSHDRFlags = {
++#if defined(__APPLE__)
++        // FF7Recomp: 2 is EDR (enable_edr): y is how far past SDR white the screen can go now
++        internalState.bIsHDR ? (enable_edr ? 2.0f : 1.0f) : 0.0f,
++        enable_edr ? ff7r_edr_headroom() : (float)hdr_max_nits,
++#else
+         (float)internalState.bIsHDR,
+         (float)hdr_max_nits,
++#endif
+ #ifdef FFNX_ANDROID
+         (float)screen_filter,   // FF7Recomp: the post shaders' screen filter
+ #else
+@@ -1117,6 +1134,18 @@ void Renderer::init()
+         bgfx::reset(bgfxInit.reset, &bgfxInit.swapChain);
+     } //end if HDR
+ 
++#if defined(__APPLE__)
++    // FF7Recomp: HDR highlights (enable_edr, Settings > Display on iOS): a half-float drawable
++    // whose values past 1.0 are brighter than SDR white; the post shaders write extended sRGB.
++    if (enable_edr && !internalState.bIsHDR)
++    {
++        internalState.bIsHDR = true;
++        bgfxInit.swapChain.formatColor = bgfx::TextureFormat::RGBA16F;
++        bgfx::reset(bgfxInit.reset, &bgfxInit.swapChain);
++        ffnx_info("EDR on: half-float drawable, extended sRGB, HDR highlights.\n");
++    }
++#endif
++
+     internalState.texHandlers.resize(RendererTextureSlot::COUNT, BGFX_INVALID_HANDLE);
+ 
+     fprintf(stderr, "[ffnx] updateRendererShaderPaths...\n"); fflush(stderr);
+diff --git a/misc/FFNx.post.frag b/misc/FFNx.post.frag
+index a53668c..e45172e 100644
+--- a/misc/FFNx.post.frag
++++ b/misc/FFNx.post.frag
+@@ -30,7 +30,7 @@ SAMPLER2D(tex_0, 0);
+ 
+ uniform vec4 FSHDRFlags;
+ 
+-#define isHDR FSHDRFlags.x > 0.0
++#define isHDR (FSHDRFlags.x > 0.5 && FSHDRFlags.x < 1.5)   // FF7Recomp: 2 is EDR, below
+ #define monitorNits FSHDRFlags.y
+ 
+ void main()
+@@ -75,5 +75,24 @@ void main()
+ 		float g = smoothstep(0.0, 1.0, min(e.x, e.y));
+ 		color.rgb = clamp(color.rgb * mix(0.55, 1.0, g) * 1.1, 0.0, 1.0);
+ 	}
++	// FF7Recomp: HDR highlights (enable_edr; FSHDRFlags.x 2, y the screen's EDR headroom). The
++	// picture stays as it is up to the game's bright colours; only the brightest go past SDR
++	// white, toward the headroom: spells, Mako, fire, flashes. Saturated light gets the most,
++	// so white text and menus stay near SDR white. Out: extended sRGB (sRGB's curve).
++	if (FSHDRFlags.x > 1.5) {
++		ivec2 edrdims = textureSize(tex_0, 0);
++		color.rgb = QuasirandomDither(color.rgb, v_texcoord0.xy, edrdims, edrdims, edrdims, vec3_splat(256.0), 2160.0);
++		vec3 edrlin = toLinear(clamp(color.rgb, 0.0, 1.0));
++		float edrmax = max(edrlin.r, max(edrlin.g, edrlin.b));
++		float edrmin = min(edrlin.r, min(edrlin.g, edrlin.b));
++		float edrsat = edrmax > 0.0 ? (edrmax - edrmin) / edrmax : 0.0;
++		float edrt = clamp((edrmax - 0.55) / 0.45, 0.0, 1.0);
++		float edrpeak = max(FSHDRFlags.y, 1.0);
++		edrlin *= mix(1.0, edrpeak, edrt * edrt * (0.3 + 0.7 * edrsat));
++		// back to sRGB's curve, past 1.0 too (toGamma stops at 1.0): below the knee the
++		// picture is exactly as without, even if the screen took it as plain sRGB
++		vec3 edrhigh = vec3_splat(1.055) * pow(edrlin, vec3_splat(1.0 / 2.4)) - vec3_splat(0.055);
++		color.rgb = mix(edrhigh, edrlin * vec3_splat(12.92), vec3(lessThan(edrlin, vec3_splat(0.0031308))));
++	}
+ 	gl_FragColor = color;
+ }
+diff --git a/misc/FFNx.post.ntscj.frag b/misc/FFNx.post.ntscj.frag
+index dc6a3e7..bdcbe1d 100644
+--- a/misc/FFNx.post.ntscj.frag
++++ b/misc/FFNx.post.ntscj.frag
+@@ -30,7 +30,7 @@ SAMPLER2D(tex_0, 0);
+ 
+ uniform vec4 FSHDRFlags;
+ 
+-#define isHDR FSHDRFlags.x > 0.0
++#define isHDR (FSHDRFlags.x > 0.5 && FSHDRFlags.x < 1.5)   // FF7Recomp: 2 is EDR, below
+ #define monitorNits FSHDRFlags.y
+ 
+ void main()
+@@ -82,5 +82,24 @@ void main()
+ 		float g = smoothstep(0.0, 1.0, min(e.x, e.y));
+ 		color.rgb = clamp(color.rgb * mix(0.55, 1.0, g) * 1.1, 0.0, 1.0);
+ 	}
++	// FF7Recomp: HDR highlights (enable_edr; FSHDRFlags.x 2, y the screen's EDR headroom). The
++	// picture stays as it is up to the game's bright colours; only the brightest go past SDR
++	// white, toward the headroom: spells, Mako, fire, flashes. Saturated light gets the most,
++	// so white text and menus stay near SDR white. Out: extended sRGB (sRGB's curve).
++	if (FSHDRFlags.x > 1.5) {
++		ivec2 edrdims = textureSize(tex_0, 0);
++		color.rgb = QuasirandomDither(color.rgb, v_texcoord0.xy, edrdims, edrdims, edrdims, vec3_splat(256.0), 2160.0);
++		vec3 edrlin = toLinear(clamp(color.rgb, 0.0, 1.0));
++		float edrmax = max(edrlin.r, max(edrlin.g, edrlin.b));
++		float edrmin = min(edrlin.r, min(edrlin.g, edrlin.b));
++		float edrsat = edrmax > 0.0 ? (edrmax - edrmin) / edrmax : 0.0;
++		float edrt = clamp((edrmax - 0.55) / 0.45, 0.0, 1.0);
++		float edrpeak = max(FSHDRFlags.y, 1.0);
++		edrlin *= mix(1.0, edrpeak, edrt * edrt * (0.3 + 0.7 * edrsat));
++		// back to sRGB's curve, past 1.0 too (toGamma stops at 1.0): below the knee the
++		// picture is exactly as without, even if the screen took it as plain sRGB
++		vec3 edrhigh = vec3_splat(1.055) * pow(edrlin, vec3_splat(1.0 / 2.4)) - vec3_splat(0.055);
++		color.rgb = mix(edrhigh, edrlin * vec3_splat(12.92), vec3(lessThan(edrlin, vec3_splat(0.0031308))));
++	}
+ 	gl_FragColor = color;
+ }

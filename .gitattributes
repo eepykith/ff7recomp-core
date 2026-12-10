@@ -5,5 +5,6 @@
 *.sh    text eol=lf
 # The Apple FFNx patch carries FFNx's own mix of CRLF and LF lines: keep it byte for byte.
 patches/apple/FFNx.patch -text
+patches/apple/FFNx-edr.patch -text
 # 0002 patches FFNx files with CRLF (and mixed) endings: keep its bytes exactly.
 patches/ffnx/0002-field-eye-lighting-4ff9444.patch -text

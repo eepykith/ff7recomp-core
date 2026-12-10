@@ -3,6 +3,8 @@
 # tools/setup_apple.sh has pinned, patched and transformed them. Safe to run again.
 #   FFNx                Metal renderer choice, guest memory at a base address, surface resize,
 #                       frame pacing and stats, save state file tracking, Darwin portability
+#   FFNx-edr            HDR highlights on an EDR screen (enable_edr): a half-float drawable,
+#                       the post shaders' highlight boost, the screen's headroom each frame
 #   pcrecomp            Darwin's mmap flags, guest heap double frees, guest globals for the
 #                       game's separate library
 #   bx, openpsf, highly_experimental, soloud
@@ -19,7 +21,13 @@ apply() {   # apply <patch name> <dependency dir>
     echo "apple/$1: applied"
   fi
 }
-apply FFNx FFNx
+# FFNx-edr's lines sit next to FFNx's: once it is in, FFNx no longer checks as applied on its own
+if git -C "$ROOT/external/FFNx" apply --reverse --check "$ROOT/patches/apple/FFNx-edr.patch" 2>/dev/null; then
+  echo "apple/FFNx, apple/FFNx-edr: already applied"
+else
+  apply FFNx FFNx
+  apply FFNx-edr FFNx
+fi
 apply pcrecomp pcrecomp
 apply bx bx
 apply highly_experimental deps/highly_experimental
