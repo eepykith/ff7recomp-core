@@ -1,0 +1,69 @@
+--- a/src/renderer_mtl.cpp
++++ b/src/renderer_mtl.cpp
+@@ -24,6 +24,26 @@
+ // without making the game's layer non-opaque. Weak: the app's own definition wins; other
+ // builds keep this null one.
+ extern "C" __attribute__((weak)) void (*ff7_mtl_present_hook)(void* _commandBuffer, void* _texture) = NULL;
++
++// FF7Recomp: RetroArch shader presets (the core's src/apple/slang_metal.mm). When the view
++// ff7_slang_view starts, the renderer ends its encoder and hands the command buffer, the frame
++// texture ff7_slang_texture and the screen's texture (id<MTLTexture>s) to ff7_slang_record_mtl,
++// which encodes the preset's passes; the view's own pass then loads what they drew.
++extern "C"
++{
++	struct Ff7SlangFrameMtl
++	{
++		void* commandQueue;
++		void* commandBuffer;
++		void* src;
++		uint32_t srcWidth, srcHeight;
++		void* dst;
++		uint32_t dstWidth, dstHeight;
++	};
++	int (*ff7_slang_record_mtl)(const Ff7SlangFrameMtl*) = NULL;
++	uint16_t ff7_slang_view = UINT16_MAX;
++	uint16_t ff7_slang_texture = UINT16_MAX;
++}
+ 
+ #if BX_PLATFORM_OSX
+ #	include <IOKit/IOKitLib.h>
+@@ -6330,6 +6350,39 @@
+ 
+ 					submitBlit(bs, view);
+ 
++					if (view == ::ff7_slang_view
++					&&  NULL != ::ff7_slang_record_mtl
++					&&  ::ff7_slang_texture < BGFX_CONFIG_MAX_TEXTURES
++					&&  !isValid(renderView->m_fbh) )
++					{
++						SwapChainMtl* swapChain = m_mainFrameBuffer.m_swapChain;
++						TextureMtl& src = m_textures[::ff7_slang_texture];
++						if (NULL != swapChain
++						&&  NULL == swapChain->m_backBufferColorMsaa
++						&&  NULL != src.m_ptr)
++						{
++							MTL::Texture* dst = NULL != swapChain->m_screenshotTarget
++								? swapChain->m_screenshotTarget
++								: swapChain->currentDrawableTexture()
++								;
++							if (NULL != dst)
++							{
++								endEncoding();
++								rce = NULL;
++								::Ff7SlangFrameMtl f;
++								f.commandQueue  = m_cmd.m_commandQueue;
++								f.commandBuffer = m_commandBuffer;
++								f.src           = src.m_ptr;
++								f.srcWidth      = src.m_width;
++								f.srcHeight     = src.m_height;
++								f.dst           = dst;
++								f.dstWidth      = (uint32_t)dst->width();
++								f.dstHeight     = (uint32_t)dst->height();
++								::ff7_slang_record_mtl(&f);
++							}
++						}
++					}
++
+ 					if (!isCompute)
+ 					{
+ 						const FrameBufferHandle viewFbh = renderView->m_fbh;

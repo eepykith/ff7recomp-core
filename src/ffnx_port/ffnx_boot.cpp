@@ -18,12 +18,18 @@
 extern "C" void *new_dll_graphics_driver(void *game_object);               // FFNx common.cpp
 extern "C" BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved); // FFNx common.cpp
 extern "C" void ffnx_recomp_report(void);                                   // patch_recomp.cpp
+#ifdef __APPLE__
+void slang_init();                                                          // src/apple/slang_metal.mm (#114)
+#endif
 
 extern "C" void ffnx_bridge_register(void) {
     guest::guest_export<&new_dll_graphics_driver>("new_dll_graphics_driver");
 }
 
 extern "C" int ff7_ffnx_attach(void) {
+#ifdef __APPLE__
+    slang_init();      // RetroArch shader preset, if one is chosen (#114)
+#endif
     std::fprintf(stderr, "[ffnx] DllMain(DLL_PROCESS_ATTACH)\n");
     BOOL ok = DllMain(FFNX_MODULE, DLL_PROCESS_ATTACH, nullptr);
     ffnx_recomp_report();
