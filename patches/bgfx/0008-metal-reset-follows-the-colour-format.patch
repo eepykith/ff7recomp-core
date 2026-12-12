@@ -1,0 +1,10 @@
+--- a/src/renderer_mtl.cpp
++++ b/src/renderer_mtl.cpp
+@@ -2142,6 +2142,7 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
+ 			||  m_mainSwapChain.nwh              !=  _swapChain.nwh
+ 			||  m_mainSwapChain.ndt              !=  _swapChain.ndt
+ 			||  m_mainSwapChain.flags            !=  _swapChain.flags
++			||  m_mainSwapChain.formatColor      !=  _swapChain.formatColor   // FF7Recomp: FFNx turns HDR on with a reset that changes only this
+ 			|| (m_reset&maskFlags) != (_reset&maskFlags) )
+ 			{
+ 				m_mainSwapChain = _swapChain;
