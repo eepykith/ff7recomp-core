@@ -33,9 +33,11 @@ extern "C" {
 //             targeting mode, 0xDC3C60 u16 the actors that can be chosen. The hand itself is
 //             0xDC3C94 (where the set-up, 0x6E5DC0, starts it) and 0xDC3C98 (what the game's
 //             moves change, 0x6E6913-0x6E6AF6), each copied to 0xDC3C9C; a move writes nothing
-//             else. Mode 0 is one target, 1 the whole party, 2 all enemies (| 4 everyone).
-//             0xDC3C84 is the action's target flags: 8 L1 / R1 switch one / all, 0x40 the hand
-//             stays where it is. (As FF7Recomp for Android sets the hand for its D-pad.)
+//             else. Modes 0-2 are one target: 0 anyone, 1 the party only, 2 the enemies only
+//             (Limits); with 4 it is several: 4 everyone, 5 the party, 6 the enemies.
+//             0xDC3C84 is the action's target flags: 8 L1 / R1 switch one / all, 0x10 the hand
+//             keeps to its side, 0x40 it stays where it is. (As FF7Recomp for Android sets the
+//             hand for its D-pad.)
 //   0x7C2AD0  16 bytes, the members whose ATB is full in the order they get the menu (0xFF ends),
 //             the one choosing first. Triangle (0x6DB1DB) moves the first to the end (0x43758A:
 //             0x437481 takes it out, 0x437420 adds it back) and closes the menu; the next one in
@@ -63,6 +65,7 @@ constexpr uint32_t k_cur = 0xDC20A0, k_cur_stride = 0x700;
 constexpr uint32_t k_items = 0x9AC354;
 constexpr uint32_t k_ready = 0x7C2AD0;   // the ready line, 16 bytes
 constexpr uint32_t k_tgt_actor = 0xDC3C9C, k_tgt_mode = 0xDC3C90, k_tgt_mask = 0xDC3C60;
+constexpr uint32_t k_layout = 0x9A8762, k_groups = 0x9A88AA, k_tgt_group = 0xDC3C58;   // where the sides stand
 constexpr uint32_t k_tgt_start = 0xDC3C94, k_tgt_index = 0xDC3C98, k_tgt_flags = 0xDC3C84;
 
 template <class T> T rd(uint32_t a) { T v; std::memcpy(&v, (const void *)G2H(a), sizeof v); return v; }
@@ -487,17 +490,34 @@ extern "C" void ff7_bm_tick() {
             s.pend_from = s.pend_dir = -1;
         }
         const unsigned mode = rd<uint8_t>(k_tgt_mode), flags = rd<uint16_t>(k_tgt_flags);
-        // aimed at a whole side, and the action can switch (an All-linked spell starts that way):
+        // an action that keeps to one side (a Limit), and a target on the other
+        if ((flags & 0x10) && (mode & 3) && ((mode & 3) == 1) != (s.a < 4)) {
+            ffnx_info("battle menu: target %d is on the side this action can't reach\n", s.a);
+            s.goal = G_NONE;
+            return;
+        }
+        // aimed at several, and the action can switch (an All-linked spell starts that way):
         // R1 to one target first
-        if ((mode & 3) && (flags & 8)) {
+        if ((mode & 4) && (flags & 8) && !(flags & 0x40)) {
             if (++s.toggles > 6) { s.goal = G_NONE; return; }
             press(PAD_R1, false);
+            return;
+        }
+        // aimed at several for good (Omnislash, Meteorain), the target among them: the hand only
+        // flashes over them, so OK as it is
+        unsigned aimed = !(mode & 4) ? 0 : (mode & 3) == 0 ? mask : mask & ((mode & 3) == 1 ? 0xFu : 0x3F0u);
+        // split groups (a pincer or side attack): only the group it is on
+        const uint8_t layout = rd<uint8_t>(k_layout);
+        if ((mode & 3) && layout >= 3 && layout <= 7) aimed &= rd<uint16_t>(k_groups + 2 * rd<uint8_t>(k_tgt_group));
+        if (aimed >> s.a & 1u) {
+            ffnx_info("battle menu: target %d is among those aimed at\n", s.a);
+            press(PAD_OK, true);
             return;
         }
         // One target, one the game lets you choose, and a hand that may move: put the hand there
         // as the game's moves do, then OK on the next frame if it stayed. If the game put it
         // back, walk there as below.
-        if (!s.jumped && cur != s.a && !(mode & 3) && (mask >> s.a & 1u) && !(flags & 0x40)) {
+        if (!s.jumped && cur != s.a && !(mode & 4) && (mask >> s.a & 1u) && !(flags & 0x40)) {
             s.jumped = true;
             wr<uint8_t>(k_tgt_start, (uint8_t)s.a);
             wr<uint8_t>(k_tgt_index, (uint8_t)s.a);
