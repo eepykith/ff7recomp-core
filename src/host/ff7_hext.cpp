@@ -72,6 +72,7 @@ int ff7_functions_covering(uint32_t va, uint32_t n, uint32_t *out, int max) {
 namespace {
 
 constexpr uint32_t IMAGE_LO = 0x00401000u, IMAGE_HI = 0x00F6F000u;   // ff7_en sections
+constexpr uint32_t HEADER_LO = 0x00400000u;                            // its PE header page, unmapped
 constexpr uint32_t TEXT_LO = 0x00401000u, TEXT_HI = 0x007B6000u;
 constexpr uint32_t STATIC_LO = 0x6B000000u, STATIC_HI = 0x6B010000u;   // FFNx's guest static block
 
@@ -109,7 +110,7 @@ const char *code_status(uint32_t va, const std::vector<uint8_t> &before, uint32_
     return covered ? "patched code differs from every lifted variant" : "patched code not lifted";
 }
 
-struct Ctx { int files = 0, writes = 0, data_writes = 0, code_ok = 0, code_bad = 0, errors = 0, delayed = 0, interpreted = 0; };
+struct Ctx { int files = 0, writes = 0, data_writes = 0, code_ok = 0, code_bad = 0, errors = 0, delayed = 0, interpreted = 0, header_writes = 0; };
 
 // Every function holding [va, va+n) runs interpreted from now on (ff7_functions_covering).
 void interpret_at(const std::string &mod, const std::string &file, uint32_t va, uint32_t n, const char *why, Ctx &c) {
@@ -182,6 +183,11 @@ void apply_one(const std::string &mod, const std::string &file, const std::strin
     } done{ mod, file, before, c };
     ff7mods::HextResult r = ff7mods::hext_run(text, honour_delay, read32,
         [&](uint32_t va, const uint8_t *b, uint32_t n) {
+            // The exe's PE header (DOS stub, section table) is not mapped here. On Windows a write
+            // there lands but changes nothing: the loader has already read it. Mods do write it,
+            // e.g. section flags after "+400000" (Caledor's Italian ReTranslation, GitHub #134):
+            // skip those bytes and go on with the file instead of stopping at them.
+            if (va >= HEADER_LO && (uint64_t)va + n <= IMAGE_LO) { c.header_writes++; return; }
             if (!readable(va, n)) throw std::runtime_error("write outside game memory");
             bool code = va < TEXT_HI && va + n > TEXT_LO;
             std::vector<uint8_t> before((const uint8_t *)G2H(va), (const uint8_t *)G2H(va) + n);
@@ -217,6 +223,9 @@ void apply_one(const std::string &mod, const std::string &file, const std::strin
         return;
     }
     c.files++;
+    if (c.header_writes > before.header_writes)
+        std::fprintf(stderr, "[hext] %s %s: %d write(s) to the exe header skipped (no effect once the game runs)\n",
+                     mod.c_str(), file.c_str(), c.header_writes - before.header_writes);
     if (!r.error.empty()) {
         c.errors++;
         done.state = "error";

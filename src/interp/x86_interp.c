@@ -916,6 +916,15 @@ static int step(cpu_t *c) {
             int i = c->depth;                                  /* back to a call made in here */
             while (i > 0 && c->slot[i - 1] != slot) i--;
             if (i > 0) { c->depth = i - 1; c->next = ra; break; }
+            /* A patch that pops its return address, pushes more and returns with `push reg;
+             * ret` (Caledor's Italian ReTranslation, 0x913A96: pop ebx ... push ebx; ret)
+             * comes back through another slot: still below the activation's own return slot
+             * and to the address one of its calls pushed, it is that call's return (GitHub
+             * #134: ending the activation there left the lifted caller 4 bytes off). */
+            if (slot < c->base_esp)
+                for (i = c->depth; i > 0; i--)
+                    if (c->ra[i - 1] == ra) break;
+            if (i > 0) { c->depth = i - 1; c->next = ra; break; }
         }
         flags_out(c);
         return 1;                                         /* the activation's own return */
