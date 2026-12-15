@@ -36,6 +36,10 @@ extern "C" long long ff7_boot_t0;                                 // src/host/ff
 namespace {
 
 constexpr unsigned short PAD_UP = 0x0001, PAD_START = 0x0010, PAD_OK = 0x2000;   // XInput (OK = Circle = B)
+// resume: how long a continued save runs in the field or on the world map before the state
+// loads over it. 0: on the first frame there; ff7_savestate.c holds the load until the game's
+// own frame loop is the one flipping (a field still loading waits, up to 10 s)
+constexpr int RESUME_SETTLE_MS = 0;
 constexpr uint32_t TITLE_CURSOR = 0x00DD6F24u;   // title menu: 0 New Game, 1 Continue (found with FF7_MEMDIFF)
 
 int g_target = -2;            // -2 not configured yet, -1 off, 0 new game, 1 continue, 2 resume a state
@@ -176,18 +180,19 @@ void quickboot_frame() {
 
     switch (mode) {
     case MODE_CREDITS:
-        if (in_mode > 300) press(PAD_START, t, 250);
+        // START and OK in turn: whichever the logos take first
+        if (in_mode > 300) press((t / 200) % 2 ? PAD_OK : PAD_START, t, 200);
         break;
     case MODE_MAIN_MENU: {
         if (g_target == 3) { ff7_platform_pad_inject(0); finish("at the title screen"); break; }
-        if (in_mode < 800) break;                            // the menu fading in
+        if (in_mode < 400) break;                            // the menu fading in
         const uint8_t cursor = *(volatile uint8_t *)G2H(TITLE_CURSOR);
         if (g_title_presses == 0) {
-            if (cursor != g_flow) press(PAD_UP, t, 300);
-            else if (t - g_last_press >= 300) { press(PAD_OK, t, 0); g_title_presses = 1; }
+            if (cursor != g_flow) press(PAD_UP, t, 200);
+            else if (t - g_last_press >= 200) { press(PAD_OK, t, 0); g_title_presses = 1; }
             else ff7_platform_pad_inject(0);
         } else if (g_flow == 1) {
-            press(PAD_OK, t, 600);                           // Continue: the save file, then its first slot
+            press(PAD_OK, t, 350);                           // Continue: the save file, then its first slot
         } else {
             ff7_platform_pad_inject(0);
         }
@@ -198,7 +203,8 @@ void quickboot_frame() {
         if (ff7_externals.movie_object && ff7_externals.movie_object->is_playing
             && !std::getenv("FF7_QUICKBOOT_KEEP_FMV")) {   // FF7_IOS_QUICKBOOT_KEEP_FMV
             if (t - g_last_skip > 500) { ff7_skip_movies(); g_last_skip = t; }
-        } else if ((g_last_skip && t - g_last_skip > 1500) || in_mode > 6000) {
+        } else if ((g_last_skip && t - g_last_skip > 1500) || in_mode > 6000
+                   || (g_target == 2 && in_mode >= RESUME_SETTLE_MS)) {
             if (g_target == 2) {                             // resume: a game is running now
                 ff7_savestate_request(1, g_resume_slot);
                 finish("in the field, loading the save state");
@@ -210,7 +216,7 @@ void quickboot_frame() {
     case MODE_WORLDMAP:
         // a save made on the world map continues there: a game is running, the state can load
         ff7_platform_pad_inject(0);
-        if (in_mode > 1500) {
+        if (g_target == 2 ? in_mode >= RESUME_SETTLE_MS : in_mode > 1500) {
             if (g_target == 2) {
                 ff7_savestate_request(1, g_resume_slot);
                 finish("on the world map, loading the save state");

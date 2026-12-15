@@ -274,11 +274,16 @@ std::chrono::steady_clock::time_point g_built_at;
 // facing calibration (FF7_AREAMAP_DIR=offset_degrees,sign in env.txt while testing)
 float g_dir_offset = (float)M_PI, g_dir_sign = -1;
 
+// Which field data is loaded: hashes only bytes the map is built from and the game never writes.
+// Not the trigger header after its name (+9..+0x37): FFNx's analogue controls keep the walking direction
+// there (control_direction, ff7_set_control_direction) and scripts move the background layers, so
+// hashing them rebuilt the map, and its fade-in, ten times a second while walking (GitHub #139).
 uint32_t signature(const Field &f) {
     uint32_t h = 2166136261u;
     auto mix = [&](const uint8_t *p, size_t k) { for (size_t i = 0; i < k; i++) { h ^= p[i]; h *= 16777619u; } };
     if (f.ok(4)) mix(f.data(4), std::min<size_t>(f.len(4), 256));
-    if (f.ok(7)) mix(f.data(7), std::min<size_t>(f.len(7), 0x38 + 24 * 12));
+    if (f.ok(1)) mix(f.data(1), std::min<size_t>(f.len(1), 18));
+    if (f.ok(7) && f.len(7) >= 0x38 + 24 * 12) { mix(f.data(7), 9); mix(f.data(7) + 0x38, 24 * 12); }   // the field's name, the gateways
     return h;
 }
 
@@ -461,12 +466,24 @@ extern "C" void ff7_areamap_tick() {
 }
 
 std::string ff7_areamap_live() {
-    if (!g_have || !ff7_externals.field_player_model_id || !ff7_externals.field_n_models) return "";
+    // why the live part is empty, once per field and reason (the panel then shows no area map)
+    auto none = [](const char *why, long v) {
+        static std::string last;
+        char k[96];
+        snprintf(k, sizeof k, "%d %s", g_map.field_id, why);
+        if (last != k) { last = k; ffnx_info("areamap: no live part in field %d: %s (%ld)\n", g_map.field_id, why, v); }
+        return std::string();
+    };
+    if (!g_have) return none("no map built", 0);
+    if (!ff7_externals.field_player_model_id || !ff7_externals.field_n_models)
+        return none("model externals unset", ff7_externals.field_n_models ? 1 : 0);
     // the field models (field_event_data, 0x88 bytes each): position x,y,z (s32, 4096 = 1 unit)
     // at +0x0C, direction at +0x36, visible at +0x62
-    const uint8_t *raw = (const uint8_t *)G2H(*(const uint32_t *)G2H(k_models_ptr));
+    const uint32_t models = *(const uint32_t *)G2H(k_models_ptr);
+    const uint8_t *raw = models ? (const uint8_t *)G2H(models) : nullptr;
     const int n = *ff7_externals.field_n_models, pm = *ff7_externals.field_player_model_id;
-    if (!raw || n <= 0 || n > 64) return "";
+    if (!raw) return none("no model table", (long)models);
+    if (n <= 0 || n > 64) return none("model count", n);
     auto visible = [&](int i) { return raw[0x88 * i + 0x62] != 0; };
     auto pos = [&](int i, float &x, float &y) {
         x = (int32_t)u32(raw + 0x88 * i + 0x0C) / 4096.f;
