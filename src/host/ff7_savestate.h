@@ -13,6 +13,11 @@ void ff7_savestate_frame(void);
 
 /* Ask for a save (load = 0) or a load into/from a slot ("quick", "slot1", ...). */
 void ff7_savestate_request(int load, const char *slot);
+/* 2: a save waits for the next frame's safe point, 1: a save or load is working (a state
+ * being written, or read), 0: idle. The slot "resume" (savestates/resume.ff7s) shows no notes. */
+int ff7_savestate_status(void);
+/* This build, as a state's header records it: a state from another build may not load. */
+const char *ff7_savestate_build(void);
 
 /* State the rest of the program keeps outside guest memory (the FFNx port's graphics and
  * audio): `save` appends bytes with `put`, `restore` gets them back, `after_load` runs once
@@ -25,6 +30,9 @@ typedef struct {
     void (*before_load)(void *ctx);   /* the state is about to replace the running game */
     void (*restore)(void *ctx, const void *data, size_t n);
     void (*after_load)(void *ctx);
+    /* optional: 0 and a reason when this build cannot take the hook's record (asked before the
+       state replaces anything, so a refused load leaves the game as it was) */
+    int (*can_load)(void *ctx, const void *data, size_t n, const char **why);
 } ff7_savestate_hook;
 void ff7_savestate_register(const ff7_savestate_hook *h);
 

@@ -147,7 +147,11 @@ static void ss_config(char *out, unsigned n) {
     l = strlen(out);
     if (st != FFNX_STATIC_LO && l < n) snprintf(out + l, n - l, ", FFNx block at 0x%08X", st);
 }
-static void notify(const char *msg) { fprintf(stderr, "[savestate] %s\n", msg); fflush(stderr); ff7_ss_notify(msg); }
+/* The "resume" slot (the iOS app's state for picking up where the player left off, taken as
+ * the app leaves the screen) works without on-screen notes: they would show when the player is
+ * back, about a save they never asked for. */
+static int g_quiet;
+static void notify(const char *msg) { fprintf(stderr, "[savestate] %s\n", msg); fflush(stderr); if (!g_quiet) ff7_ss_notify(msg); }
 
 /* ---- paths --------------------------------------------------------------------------------- */
 static char g_dir[1024];
@@ -330,6 +334,15 @@ static int check(const uint8_t *p, size_t n, const char **why) {
                 *why = msg;
                 return -1;
             }
+        }
+        if (id == R_HOOK && len >= 4) {
+            uint32_t nlen;
+            memcpy(&nlen, p + at + 8, 4);
+            if (nlen <= len - 4)
+                for (int i = 0; i < g_nhooks; i++)
+                    if (g_hooks[i]->can_load && strlen(g_hooks[i]->name) == nlen && !memcmp(g_hooks[i]->name, p + at + 12, nlen)
+                        && !g_hooks[i]->can_load(g_hooks[i]->ctx, p + at + 12 + nlen, len - 4 - nlen, why))
+                        return -1;
         }
         if (id == R_END) {
             /* states from before the settings were recorded: their settings are unknown */
@@ -739,12 +752,22 @@ void ff7_savestate_request(int load, const char *slot) {
     g_busy = 1;
     slots_init();
     snprintf(g_slot, sizeof g_slot, "%s", slot ? slot : "quick");
+    g_quiet = !strcmp(g_slot, "resume");
     if (!load) { g_want_save = 1; pthread_mutex_unlock(&g_lock); return; }
     pthread_mutex_unlock(&g_lock);
     job_t *j = calloc(1, sizeof *j);
     slot_path(g_slot, j->path, sizeof j->path);
     notify("Loading state...");
     start(load_worker, j);
+}
+
+const char *ff7_savestate_build(void) { return build_id(); }
+
+int ff7_savestate_status(void) {
+    pthread_mutex_lock(&g_lock);
+    int st = g_want_save ? 2 : g_busy ? 1 : 0;
+    pthread_mutex_unlock(&g_lock);
+    return st;
 }
 
 /* Buttons: Select+L1 save, Select+R1 load, Select+Left / Select+Right the previous / next slot
