@@ -480,5 +480,14 @@ void ff7_dsound_state_save(void *out) {
 void ff7_dsound_state_restore(const void *in) {
     pthread_mutex_lock(&g_lock);
     memcpy(g_voices, in, sizeof g_voices);
+    /* The vtable new buffers get is the state's, not the one this run made: the state's heap has
+     * other data there when the two runs' heaps differ (GitHub #133). None: made on demand. */
+    g_buf_vtable = 0;
+    for (int i = 1; i < MAX_VOICES && !g_buf_vtable; i++)
+        if (g_voices[i].obj) g_buf_vtable = W32(g_voices[i].obj);
     pthread_mutex_unlock(&g_lock);
+}
+
+void ff7_dsound_register(void) {
+    ff7_com_register(buf_methods, (int)(sizeof buf_methods / sizeof buf_methods[0]));
 }

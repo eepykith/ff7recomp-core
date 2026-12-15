@@ -37,7 +37,7 @@ static uint32_t now_ms(void) {
 #define MAX_TIMERS 16
 typedef struct { int active; uint32_t period, cb, user, flags, due; } mm_timer;
 static mm_timer g_timers[MAX_TIMERS];
-static int g_in_timer;
+static int g_in_timer;                         /* the id of the timer whose callback runs, 0 = none */
 
 void ff7_timers_poll(void) {
     if (g_in_timer) return;                    /* no nesting: a callback that polls */
@@ -52,7 +52,7 @@ void ff7_timers_poll(void) {
             t->active = 0;
         }
         uint32_t args[5] = { (uint32_t)(i + 1), 0, t->user, 0, 0 };   /* (uTimerID, uMsg, dwUser, dw1, dw2) */
-        g_in_timer = 1;
+        g_in_timer = i + 1;
         hle_call_guest(t->cb, 5, args);
         g_in_timer = 0;
     }
@@ -70,10 +70,16 @@ static void m_timeSetEvent(void) {
     }
     RET(0, 5);
 }
+/* The game's timers for FFNx too: it replaces functions of the game that kill one (#116). */
+uint32_t ff7_timer_kill(uint32_t id) {
+    if (id < 1 || id > MAX_TIMERS || !g_timers[id - 1].active) return 97u;   /* TIMERR_NOCANDO */
+    g_timers[id - 1].active = 0;
+    fprintf(stderr, "[winmm] timeKillEvent(%u)\n", id);
+    return MMSYSERR_NOERROR;
+}
+uint32_t ff7_timer_running(void) { return (uint32_t)g_in_timer; }
 static void m_timeKillEvent(void) {
-    uint32_t id = A32(0);
-    if (id >= 1 && id <= MAX_TIMERS && g_timers[id - 1].active) { g_timers[id - 1].active = 0; RET(MMSYSERR_NOERROR, 1); }
-    RET(97u /* TIMERR_NOCANDO */, 1);
+    RET(ff7_timer_kill(A32(0)), 1);
 }
 
 static void m_timeGetTime(void) {

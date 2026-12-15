@@ -383,6 +383,22 @@ int main(int argc, char **argv) {
         }
     }
 
+    {   // ---- #132: a shader mod's post shaders give way to ours while Sharpen or the CRT filter is on
+        namespace fs = std::filesystem;
+        const std::string sd = dir + "/postshaders", mod = sd + "/mods/psx/shaders";
+        fs::create_directories(mod);
+        for (const char *n : { "FFNx.post.smooth.vk.frag", "FFNx.post.ntscj.smooth.vk.vert", "FFNx.smooth.vk.frag" }) std::ofstream(mod + "/" + n) << n;
+        std::ofstream(sd + "/mods/profile.xml") << "<Profile Language=\"en\"><Mod Path=\"psx\"/></Profile>";
+        CHECK(ff7_mods_load((sd + "/mods/profile.xml").c_str(), cache.c_str()) == 0);
+        char buf[1024];
+        auto has = [&](const char *k) { return ff7_mods_redirect(k, buf, sizeof buf) != nullptr; };
+        CHECK(has("shaders/FFNx.post.smooth.vk.frag") && has("shaders/FFNx.post.ntscj.smooth.vk.vert") && has("shaders/FFNx.smooth.vk.frag"));
+        ff7_mods_keep_post_shaders(1);
+        CHECK(!has("shaders/FFNx.post.smooth.vk.frag") && !has("shaders/FFNx.post.ntscj.smooth.vk.vert") && has("shaders/FFNx.smooth.vk.frag"));
+        ff7_mods_keep_post_shaders(0);
+        CHECK(has("shaders/FFNx.post.smooth.vk.frag"));
+    }
+
     // ---- no profile: nothing redirected
     CHECK(ff7_mods_load((dir + "/missing.xml").c_str(), cache.c_str()) == 0);
     CHECK(ff7_mods_count() == 0 && redirect("data/field/raw.bin") == "<none>");
