@@ -38,6 +38,28 @@ CRT_BLOCK = (
     '\t}\n'
 )
 
+# FF7Recomp sharpening (Settings > Display > Sharpen; Android 2.0.37, #132: what vkBasalt's CAS
+# does on Windows emulators), right after the post shaders read the frame. FidelityFX CAS's idea
+# on a 5-sample cross: the weight of the four neighbours follows how much room the local contrast
+# leaves, so flat areas (noise) and hard edges (halos) are left alone. FSHDRFlags.w: 0 off .. 10.
+SHARPEN_READ = (
+    '\tvec4 color = texture2D(tex_0, v_texcoord0.xy);\n'
+    '\t// FF7Recomp (#132): Settings > Display > Sharpen, contrast-adaptive (FSHDRFlags.w 0..10)\n'
+    '\tif (FSHDRFlags.w > 0.5) {\n'
+    '\t\tfloat amount = min(FSHDRFlags.w, 10.0) / 10.0;\n'
+    '\t\tvec2 px = vec2(1.0, 1.0) / vec2(textureSize(tex_0, 0));\n'
+    '\t\tvec3 n = texture2D(tex_0, v_texcoord0.xy - vec2(0.0, px.y)).rgb;\n'
+    '\t\tvec3 s = texture2D(tex_0, v_texcoord0.xy + vec2(0.0, px.y)).rgb;\n'
+    '\t\tvec3 w = texture2D(tex_0, v_texcoord0.xy - vec2(px.x, 0.0)).rgb;\n'
+    '\t\tvec3 e = texture2D(tex_0, v_texcoord0.xy + vec2(px.x, 0.0)).rgb;\n'
+    '\t\tvec3 lo = min(color.rgb, min(min(n, s), min(w, e)));\n'
+    '\t\tvec3 hi = max(color.rgb, max(max(n, s), max(w, e)));\n'
+    '\t\tvec3 room = sqrt(clamp(min(lo, vec3_splat(1.0) - hi) / max(hi, vec3_splat(0.001)), 0.0, 1.0));\n'
+    '\t\tvec3 k = room * (-amount / mix(8.0, 5.0, amount));\n'
+    '\t\tcolor.rgb = clamp((color.rgb + (n + s + w + e) * k) / (vec3_splat(1.0) + 4.0 * k), 0.0, 1.0);\n'
+    '\t}\n'
+)
+
 # FF7Recomp: the world map's sources use the world map's frame multiplier (60 FPS at most).
 WORLD_MULT = (
     '#ifdef FFNX_ANDROID\n'
@@ -55,7 +77,7 @@ EDITS = [
      '#endif\n'
      'void Renderer::updateRendererShaderPaths()\n{\n'
      '#ifdef FFNX_ANDROID\n'
-     '    ff7_mods_keep_post_shaders(screen_filter > 0);   // FF7Recomp (#132)\n'
+     '    ff7_mods_keep_post_shaders(screen_filter > 0 || sharpen > 0);   // FF7Recomp (#132)\n'
      '#endif\n'),
     # GitHub #116: whether channel 6's sound loops, for ff7_sfx_stop_channel_6 (below)
     ('audio.h',
@@ -420,6 +442,16 @@ EDITS = [
      '\tenable_ntscj_gamut_mode = config["enable_ntscj_gamut_mode"].value_or(false);\n'
      '\tcrt_filter = config["crt_filter"].value_or(false);   // FF7Recomp\n'
      '\tscreen_filter = config["screen_filter"].value_or(crt_filter ? 1 : 0);   // FF7Recomp\n'),
+    # Sharpen (Settings > Display; Android 2.0.37, #132): sharpen in FFNx.toml, 0 off .. 10, to the
+    # post shaders in FSHDRFlags.w (unused there). Away from the screen filter's lines, which
+    # patches/apple/FFNx-edr.patch edits next to.
+    ('cfg.h', 'extern std::string mod_path;\n',
+     'extern std::string mod_path;\nextern int sharpen;   // FF7Recomp (#132): 0 off .. 10\n'),
+    ('cfg.cpp', 'std::string mod_path;\n', 'std::string mod_path;\nint sharpen;   // FF7Recomp (#132)\n'),
+    ('cfg.cpp', '\tmod_path = config["mod_path"].value_or("");\n',
+     '\tmod_path = config["mod_path"].value_or("");\n'
+     '\tsharpen = config["sharpen"].value_or(0);   // FF7Recomp (#132): 0 off .. 10\n'
+     '\tif (sharpen < 0 || sharpen > 10) sharpen = 0;\n'),
     ('renderer.cpp',
      '    internalState.FSHDRFlags = {\n'
      '        (float)internalState.bIsHDR,\n'
@@ -433,7 +465,20 @@ EDITS = [
      '#else\n'
      '        NULL,\n'
      '#endif\n'),
+    ('renderer.cpp',
+     '        NULL\n'
+     '    };\n'
+     '    if (uniform_log) ffnx_trace("%s: FSHDRFlags',
+     '#ifdef FFNX_ANDROID\n'
+     '        (float)sharpen   // FF7Recomp (#132): the post shaders\' sharpening\n'
+     '#else\n'
+     '        NULL\n'
+     '#endif\n'
+     '    };\n'
+     '    if (uniform_log) ffnx_trace("%s: FSHDRFlags'),
     ('../misc/FFNx.post.frag', '\tgl_FragColor = color;\n', CRT_BLOCK + '\tgl_FragColor = color;\n'),
+    ('../misc/FFNx.post.frag', '\tvec4 color = texture2D(tex_0, v_texcoord0.xy);\n', SHARPEN_READ),   # #132
+    ('../misc/FFNx.post.ntscj.frag', '\tvec4 color = texture2D(tex_0, v_texcoord0.xy);\n', SHARPEN_READ),
     ('../misc/FFNx.post.ntscj.frag', '\tgl_FragColor = color;\n', CRT_BLOCK + '\tgl_FragColor = color;\n'),
     # The game's only _beginthread (0x68944F, battle effects such as Climhazzard: GitHub/Reddit
     # reports) starts 0x6893CA, which sets the effect object's state to 2, runs its job
