@@ -165,7 +165,9 @@ void quickboot_frame() {
     if (g_target < 0 || g_done) return;
     const int64_t t = now_ms();
     if (t - g_started > 40000) { finish("gave up (40 s)"); return; }
-    if (ff7_platform_pad_buttons()) { finish("stopped by a button press"); return; }
+    // a press stops it, but not on the way to a save state (the iOS app's "Continue where you
+    // left off": the player sees the save it starts from first, and taps)
+    if (g_target != 2 && ff7_platform_pad_buttons()) { finish("stopped by a button press"); return; }
 
     struct game_mode *m = getmode_cached();
     const uint32_t mode = m ? m->driver_mode : ~0u;
@@ -202,6 +204,18 @@ void quickboot_frame() {
                 finish("in the field, loading the save state");
             } else {
                 finish("in the field");                      // the FMV starts a moment into the field
+            }
+        }
+        break;
+    case MODE_WORLDMAP:
+        // a save made on the world map continues there: a game is running, the state can load
+        ff7_platform_pad_inject(0);
+        if (in_mode > 1500) {
+            if (g_target == 2) {
+                ff7_savestate_request(1, g_resume_slot);
+                finish("on the world map, loading the save state");
+            } else {
+                finish("on the world map");
             }
         }
         break;

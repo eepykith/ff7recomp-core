@@ -92,6 +92,57 @@ Symbols &symbols() {
             break;
         }
     }
+    // Mach-O (iOS, macOS): LC_SYMTAB's nlist_64 entries in __TEXT,__text, local ones included
+    // (the kit strips debug info, not the symbol table). Values are addresses in the file's
+    // layout; the library loads with __TEXT's start at dli_fbase, so an offset from that.
+    uint32_t mh[8];
+    if (rd(0, mh, sizeof mh) && mh[0] == 0xFEEDFACFu) {
+        const uint32_t ncmds = mh[4];
+        uint64_t at = 32, text_vm = 0;
+        uint32_t symoff = 0, nsyms = 0, stroff = 0, strsize = 0, text_sect = 0, sect_no = 0;
+        bool ok = true;
+        for (uint32_t i = 0; ok && i < ncmds; i++) {
+            uint32_t lc[2];
+            if (!(ok = rd(at, lc, sizeof lc)) || lc[1] < 8) break;
+            if (lc[0] == 0x19 /* LC_SEGMENT_64 */) {
+                char seg[16]; uint64_t vm; uint32_t nsects;
+                ok = rd(at + 8, seg, 16) && rd(at + 24, &vm, 8) && rd(at + 64, &nsects, 4);
+                if (ok && !std::strncmp(seg, "__TEXT", 16)) text_vm = vm;
+                for (uint32_t k = 0; ok && k < nsects; k++) {
+                    char sect[16], sseg[16];
+                    ok = rd(at + 72 + 80ull * k, sect, 16) && rd(at + 72 + 80ull * k + 16, sseg, 16);
+                    sect_no++;
+                    if (ok && !std::strncmp(sect, "__text", 16) && !std::strncmp(sseg, "__TEXT", 16)) text_sect = sect_no;
+                }
+            } else if (lc[0] == 0x2 /* LC_SYMTAB */) {
+                uint32_t st[4];
+                if ((ok = rd(at + 8, st, sizeof st))) { symoff = st[0]; nsyms = st[1]; stroff = st[2]; strsize = st[3]; }
+            }
+            at += lc[1];
+        }
+        if (ok && nsyms && strsize && text_sect) {
+            struct Nlist { uint32_t strx; uint8_t type, sect; uint16_t desc; uint64_t value; };
+            std::vector<char> str(strsize + 1, 0);
+            std::vector<Nlist> syms(nsyms);
+            if (rd(stroff, str.data(), strsize) && rd(symoff, syms.data(), syms.size() * sizeof(Nlist))) {
+                auto usable = [&](const Nlist &y) {
+                    return !(y.type & 0xE0) /* no debug entries */ && (y.type & 0x0E) == 0x0E /* N_SECT */
+                        && y.sect == text_sect && y.strx && y.strx < strsize && y.value >= text_vm;
+                };
+                // C names carry a leading underscore in Mach-O: dropped, as ELF has them
+                auto name_of = [&](const Nlist &y) { const char *n = str.data() + y.strx; return *n == '_' ? n + 1 : n; };
+                std::map<std::string, int> seen;
+                for (const Nlist &y : syms) if (usable(y)) seen[name_of(y)]++;
+                for (const Nlist &y : syms) {
+                    if (!usable(y)) continue;
+                    const char *n = name_of(y);
+                    if (!*n || seen[n] != 1 || !std::strncmp(n, "sub_", 4) || !std::strncmp(n, "ltmp", 4)) continue;
+                    s.by_off[y.value - text_vm] = n;
+                    s.by_name[n] = y.value - text_vm;
+                }
+            }
+        }
+    }
     fclose(f);
     std::fprintf(stderr, "[shims] %zu function names from %s\n", s.by_off.size(), path);
     return s;
@@ -215,7 +266,41 @@ void ss_restore(void *, const void *data, size_t n) {
     std::fprintf(stderr, "[shims] state: %u functions, %d placed now, %d missing\n", count, placed, missing);
 }
 
-const ff7_savestate_hook g_hook = { "ffnx-shims", nullptr, ss_save, nullptr, ss_restore, nullptr };
+// before a load: every function the state's memory may call is one this build has. A state
+// from another build that names a function by its place in that build (no symbol of its own),
+// or one since renamed or removed, is refused: loaded, the game stopped at the first call to
+// it. Functions from outside this library ("abs:") are left as they were (logged at the load).
+int ss_can_load(void *, const void *data, size_t n, const char **why) {
+    const uint8_t *p = (const uint8_t *)data, *end = p + n;
+    auto get32 = [&](uint32_t &x) { if (end - p < 4) return false; std::memcpy(&x, p, 4); p += 4; return true; };
+    auto get_str = [&](std::string &s) {
+        uint32_t len;
+        if (!get32(len) || (size_t)(end - p) < len) return false;
+        s.assign((const char *)p, len);
+        p += len;
+        return true;
+    };
+    uint32_t count;
+    if (!get32(count)) return 1;
+    int missing = 0;
+    std::string first;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t va;
+        Known k;
+        if (!get32(va) || !get_str(k.kind) || !get_str(k.fkey)) break;
+        auto have = known().find(va);
+        if (have != known().end() && have->second.kind == k.kind && have->second.fkey == k.fkey) continue;
+        if (k.fkey.compare(0, 4, "abs:") == 0) continue;
+        if (pools().count(k.kind) && fn_of(k.fkey)) continue;
+        if (!missing++) first = k.fkey;
+    }
+    if (!missing) return 1;
+    std::fprintf(stderr, "[shims] refusing the state: %d function(s) not in this build (first %s)\n", missing, first.c_str());
+    *why = "it was made by another version of FF7Recomp; save the state again in this version";
+    return 0;
+}
+
+const ff7_savestate_hook g_hook = { "ffnx-shims", nullptr, ss_save, nullptr, ss_restore, nullptr, ss_can_load };
 struct Register { Register() { ff7_savestate_register(&g_hook); } } g_register;
 
 }  // namespace
