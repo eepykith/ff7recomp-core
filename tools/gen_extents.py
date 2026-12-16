@@ -12,15 +12,27 @@ inline copy keeps running the old code.
 Ranges come from the lifter's per-instruction comments (`/* 0x00631AA7: movsx ... */`);
 addresses at most 15 bytes apart (an x86 instruction's longest) are one range.
 
+A switch's jump table (and the byte index table the compiler puts after it) is part of the
+function that jumps through it: a patch that points one of its entries at new code must switch
+that function too. It sits after the function's last instruction, so by instructions alone it
+belonged to the nearest entry below -- New Threat 1.5 gives the field script's SPECIAL 0xFD to
+its own code at 0x913E20 (entry 0x61EC7F), 0x61EC5B was interpreted instead of 0x61E78C, and
+the game stopped there (GitHub #140). A table runs to the next instruction or the next table,
+and at least as far as the switch has distinct targets (a few hold a stray "function" inside).
+
 usage: gen_extents.py [generated/recomp] [prefix]
 Also run by run_lift.py after a lift.
 """
+import bisect
 import os
 import re
 import sys
 
 FUNC = re.compile(r"^void (\w*?)sub_([0-9A-F]{8})\(void\) \{")
 INSN = re.compile(r"/\* 0x([0-9A-F]{8}): ")
+TABLE = re.compile(r"_jt = MEM32\([^;]*\* 4 \+ 0x([0-9A-F]+)\);")
+CASE = re.compile(r"^\s*case 0x[0-9A-F]+u: ")
+TABLE_MAX = 256 * 4 + 256      # 256 entries and a byte index table: no table is longer
 
 
 def ranges(addrs):
@@ -34,26 +46,51 @@ def ranges(addrs):
     return [(lo, hi + 15) for lo, hi in out]
 
 
+def table_ranges(tables, starts):
+    """(function, start, end) of each jump table. `tables`: {(function, start): distinct targets};
+    `starts`: every instruction's address."""
+    stops = sorted(set(starts) | {t for _, t in tables})
+    out = []
+    for (fn, t), cases in sorted(tables.items()):
+        i = bisect.bisect_right(stops, t)
+        end = min(stops[i] if i < len(stops) else t, t + TABLE_MAX)
+        out.append((fn, t, max(end, t + 4 * cases)))
+    return out
+
+
 def main(outdir="generated/recomp", prefix=""):
-    rows = []
+    rows, tables, starts = [], {}, set()
     for fn in sorted(os.listdir(outdir)):
         if not (fn.startswith(prefix + "recomp_") and fn.endswith(".c")):
             continue
         if not re.match(re.escape(prefix) + r"recomp_\d{4}\.c$", fn):
             continue
-        cur, addrs = None, []
+        cur, addrs, table = None, [], None
         with open(os.path.join(outdir, fn), encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 m = FUNC.match(line)
                 if m:
                     if cur is not None:
                         rows += [(cur, lo, hi) for lo, hi in ranges(addrs)]
-                    cur, addrs = int(m.group(2), 16), []
+                    cur, addrs, table = int(m.group(2), 16), [], None
                     continue
                 if cur is not None:
-                    addrs += [int(x, 16) for x in INSN.findall(line)]
+                    found = [int(x, 16) for x in INSN.findall(line)]
+                    addrs += found
+                    starts.update(found)
+                    m = TABLE.search(line)
+                    if m:
+                        table = (cur, int(m.group(1), 16))
+                        tables.setdefault(table, 0)
+                        cases = 0
+                    elif table and CASE.match(line):
+                        cases += 1
+                        tables[table] = max(tables[table], cases)
+                    elif "switch (_jt)" not in line:
+                        table = None
         if cur is not None:
             rows += [(cur, lo, hi) for lo, hi in ranges(addrs)]
+    rows += table_ranges(tables, starts)
     rows.sort(key=lambda r: (r[1], r[0]))
     path = os.path.join(outdir, f"{prefix}recomp_extents.c")
     with open(path, "w", newline="\n") as fh:
@@ -67,7 +104,7 @@ def main(outdir="generated/recomp", prefix=""):
             fh.write("    { 0, 0, 0 },\n")
         fh.write("};\n")
         fh.write(f"const uint32_t {prefix}ff7_fn_extent_count = {len(rows)};\n")
-    print(f"[*] {path}: {len(rows)} ranges")
+    print(f"[*] {path}: {len(rows)} ranges ({len(tables)} jump tables)")
 
 
 if __name__ == "__main__":
