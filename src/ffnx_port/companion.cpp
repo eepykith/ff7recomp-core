@@ -163,6 +163,49 @@ void enemy_details(std::string &j, const uint8_t *r, uint32_t status_now) {
     }
     json_list(j, "immune", imm, ni);
     json_list(j, "status", now, nn);
+    // Enemy Skills (attacks 0x48-0x5F; E.Skill materia learns them when its holder is hit):
+    // those in the enemy's attack list (+0x48, 16 u16) and those only on its Manipulate list
+    // (+0x94, 3 u16), as skill numbers 0-23
+    unsigned use = 0, manip = 0;
+    for (int k = 0; k < 16; k++) {
+        const unsigned at = *(const uint16_t *)(r + 0x48 + 2 * k);
+        if (at >= 0x48 && at < 0x60) use |= 1u << (at - 0x48);
+    }
+    for (int k = 0; k < 3; k++) {
+        const unsigned at = *(const uint16_t *)(r + 0x94 + 2 * k);
+        if (at >= 0x48 && at < 0x60 && !(use >> (at - 0x48) & 1)) manip |= 1u << (at - 0x48);
+    }
+    char b[48];
+    snprintf(b, sizeof b, "\"esk\":%u,\"eskm\":%u,", use, manip);
+    j += b;
+}
+
+// Enemy Skill materia (id 0x2C): its three AP bytes are the skills it has learned, one bit
+// each (bit 0 Frog Song .. bit 23 Pandora's Box; FFFFFF all of them). For the panel's tracker
+// and the battle alert: every E.Skill materia the player has, equipped (with whose, and whether
+// that one is in the party) or in the stock, and the skills' names from the game's text.
+constexpr unsigned k_eskill_materia = 0x2C;
+constexpr int k_txt_magic = 9;
+void eskill_json(std::string &j, const savemap *sm) {
+    j += "\"esk\":{\"n\":[";
+    for (int i = 0; i < 24; i++) { j += i ? ",\"" : "\""; j += ktext(k_txt_magic, 0x48 + i); j += "\""; }
+    j += "],\"m\":[";
+    bool first = true;
+    char b[128];
+    auto put = [&](const std::string &who, int party, uint32_t m) {
+        if ((m & 0xFF) != k_eskill_materia || m == 0xFFFFFFFFu) return;
+        snprintf(b, sizeof b, "%s[\"%s\",%d,%u]", first ? "" : ",", who.c_str(), party, (m >> 8) & 0xFFFFFF);
+        j += b;
+        first = false;
+    };
+    for (int c = 0; c < 9; c++) {
+        int party = 0;
+        for (int s = 0; s < 3; s++) if ((unsigned char)sm->party_members[s] == c) party = 1;
+        const std::string who = ff7_name(sm->chars[c].name, sizeof sm->chars[0].name);
+        for (int s = 0; s < 16; s++) put(who, party, sm->chars[c].equipped_materia[s]);
+    }
+    for (int i = 0; i < 200; i++) put("", 0, sm->materia[i]);
+    j += "]},";
 }
 
 // Equipped materia: name, AP, AP for the next level (kernel.bin section 9: four u16 level
@@ -490,6 +533,7 @@ std::string build_snapshot() {
     }
     j += "],";
     savemap_json(j, sm, mode == MODE_WORLDMAP);
+    eskill_json(j, sm);
     // the area map (areamap.cpp): a new field's map once it has loaded, the player's position
     if (mode == MODE_FIELD) { ff7_areamap_tick(); j += ff7_areamap_live(); }
     j += "\"enemies\":[";
