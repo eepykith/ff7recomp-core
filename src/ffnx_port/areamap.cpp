@@ -10,12 +10,16 @@
 //      kinds (shared with FF8/FF9; PSXRecomp's 0-5 plus 6-9): 0 floor (a polygon: x,z pairs),
 //      5 item (x,z,0,0, label = what; second value 0 item, 1 materia, 2 gil), 7 save point
 //      (x,z,0,0), 8 exit (a line x1,z1,x2,z2, label = where it leads), 9 wall (x1,z1,x2,z2).
+//      10 a hidden find (x,z,0,0: no model, only a line the player presses OK at), 11 something
+//      else to look at the same way (a message, nothing to take).
 //      (1-3 solids, 4 exit box and 6 chest are other games'.)
 //   2. the live part, in the ~100 ms companion snapshot (ff7_areamap_live):
-//        "map":{"rev":N,"id":"md1stin","p":[x,z,deg],"a":[[x,z],...]}
+//        "map":{"rev":N,"id":"md1stin","p":[x,z,deg],"off":[i,...],"open":[i,...],"a":[[x,z],...]}
 //      p the player (deg 0 = up on the map, clockwise), a the other characters on view (models
-//      shown: +0x62 of their field model). No "off" (shapes hidden now): a taken item is a
-//      savemap flag of its own in FF7, not a hidden model (md1stin's guards stay visible).
+//      shown: +0x62 of their field model). off: shapes (by their place in s) not there now: taken,
+//      or their line is switched off. open: taken, with the model still there (an opened chest).
+//      Taken is a savemap bit of its own in FF7: the one set beside the script's STITM / SMTRA /
+//      GOLDu (BITON, or OR with one bit), not a hidden model (md1stin's guards stay visible).
 // Map units are the walkmesh's, turned so that up on the map is "into the screen" for the
 // field's camera, the way the player sees the field (x right, z up).
 //
@@ -39,6 +43,8 @@
 extern "C" {
 #include "recomp_types.h"
 }
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -67,6 +73,11 @@ namespace {
 // 1.02 US, from the VISI handler (0x618A01): the field models' table (0x88 bytes each:
 // field_event_data), whose byte +0x62 is the model's visibility.
 constexpr uint32_t k_models_ptr = 0xCC0B60;
+// 1.02 US, from the LINE and LINON handlers (0x6111D8, 0x6115AD): the field's lines (0x18 bytes each,
+// the switch at +0x0C), how many there are (s16), and each entity's line (a byte per entity).
+constexpr uint32_t k_lines = 0xCC1F70, k_line_count = 0xCC088C, k_entity_line = 0xCBF600;
+// The field scripts' permanent variables in the savemap: banks 1/2, 3/4, B/C, D/E and F/7, 256 bytes each.
+constexpr uint32_t k_vars = 0xBA4;
 
 const uint8_t k_len[256] = {
     1,3,3,3,3,3,3,2,2,15,6,6,1,1,2,2,    2,3,2,3,6,7,8,9,8,9,10,3,6,1,1,1,
@@ -131,6 +142,13 @@ struct Scripts {
     void range(int e, size_t &a, size_t &b) const {
         a = script(e, 0); b = e + 1 < ents ? script(e + 1, 0) : text;
         if (b > n || a > b) b = a;
+    }
+    // script k of an entity: to its next script's start
+    void script_range(int e, int k, size_t &a, size_t &b) const {
+        size_t end; range(e, a, end);
+        a = script(e, k); b = end;
+        if (a >= end) { a = b = 0; return; }
+        for (int i = 0; i < 32; i++) if (script(e, i) > a && script(e, i) < b) b = script(e, i);
     }
     std::string dialog(unsigned i) const {
         if (text + 2 > n || i >= u16(s + text)) return "";
@@ -253,7 +271,60 @@ struct Lgp {
 Lgp g_lgp;
 
 // ---- the map ----------------------------------------------------------------------------------
-struct Shape { int kind; std::vector<int> v; std::string label; int model = -1; int sub = 0; };   // sub: item 0, materia 1, gil 2
+struct Shape {
+    int kind; std::vector<int> v; std::string label; int model = -1; int sub = 0;   // sub: item 0, materia 1, gil 2
+    std::vector<int> taken;                   // the savemap bits (byte * 8 + bit from k_vars) set when it is taken
+    std::vector<int> lines;                   // the entities whose line it is (kinds 10 and 11)
+};
+
+// ---- what a script hands over, and the bit it sets for that ------------------------------------
+bool gives(const uint8_t *p) {                // STITM, SMTRA, GOLDu with constant operands
+    return (p[0] == 0x58 && !p[1]) || (p[0] == 0x5B && !p[1] && !p[2]) || (p[0] == 0x39 && !p[1]);
+}
+int var_bit(const uint8_t *p) {               // BITON / OR of one constant bit in a permanent bank, or -1
+    int bit;
+    if (p[0] == 0x82 && !(p[1] & 15) && p[3] < 8) bit = p[3];
+    else if (p[0] == 0x91 && !(p[1] & 15) && p[3] && !(p[3] & (p[3] - 1))) bit = __builtin_ctz(p[3]);
+    else return -1;
+    int page;
+    switch (p[1] >> 4) {
+    case 1: case 2: page = 0; break;
+    case 3: case 4: page = 1; break;
+    case 11: case 12: page = 2; break;
+    case 13: case 14: page = 3; break;
+    case 15: case 7: page = 4; break;
+    default: return -1;                       // 5 and 6: gone when the field is left
+    }
+    return (page * 256 + p[2]) * 8 + bit;
+}
+struct Loot {                                 // the gives of one piece of script
+    int n = 0, sub = 0;
+    bool all = true;                          // every one has a bit
+    std::string what;
+    std::vector<int> bits;
+};
+void loot(const uint8_t *s, size_t a, size_t b, Loot &r) {
+    std::vector<std::pair<size_t, int>> sets;
+    std::vector<size_t> at;
+    for (size_t p = a; p < b;) {
+        const int L = op_len(s + p, s + b);
+        if (p + L > b) break;
+        if (gives(s + p)) at.push_back(p);
+        else if (L >= 4) if (int v = var_bit(s + p); v >= 0) sets.push_back({p, v});
+        p += L;
+    }
+    for (size_t p : at) {
+        if (!r.n++) {
+            if (s[p] == 0x58) r.what = ff7_companion_item_name(u16(s + p + 2));
+            else if (s[p] == 0x5B) { r.what = ff7_companion_materia_name(s[p + 3]); r.sub = 1; }
+            else { char g[32]; snprintf(g, sizeof g, "%u gil", u32(s + p + 2)); r.what = g; r.sub = 2; }
+        }
+        int best = -1; size_t d = ~(size_t)0;
+        for (auto &e : sets) { size_t k = e.first > p ? e.first - p : p - e.first; if (k < d) { d = k; best = e.second; } }
+        if (best < 0) r.all = false;
+        else if (std::find(r.bits.begin(), r.bits.end(), best) == r.bits.end()) r.bits.push_back(best);
+    }
+}
 
 struct AreaMap {
     int field_id = -1;
@@ -345,25 +416,77 @@ void build(const Field &f, int field_id, AreaMap &m) {
         m.name = sc.place();
         if (!g_lgp.seen_read) g_lgp.read_seen();
         if (auto k = g_lgp.seen.find(field_id); k != g_lgp.seen.end()) m.name = k->second;
+        struct Look { int x, z, n; std::vector<int> lines; };
+        std::vector<Look> looks;
+        // a line with no model the player presses OK at: what it hands over (itself or through the
+        // script it asks another entity for), or a message. Up to 3 things: more is a shop or a game.
+        auto line_entity = [&](int e, int px, int py, bool leaves) {
+            Loot got;
+            bool says = false;
+            size_t seen = 0;
+            for (int k = 1; k < 32; k++) {
+                size_t a, b; sc.script_range(e, k, a, b);
+                if (a == seen || a >= b) continue;           // unused scripts share a start
+                seen = a;
+                const uint8_t *s = sc.s;
+                bool key = false, msg = false, story = false;   // story: tests the Game Moment (bank 2, 0)
+                std::vector<std::pair<int, int>> asks;
+                for (size_t p = a; p < b;) {
+                    const int L = op_len(s + p, s + b);
+                    if (p + L > b) break;
+                    if (s[p] >= 0x30 && s[p] <= 0x32) key = true;                  // IFKEY, IFKEYON, IFKEYOFF
+                    else if ((s[p] == 0x16 || s[p] == 0x18) && s[p + 1] == 0x20 && !s[p + 2] && !s[p + 3]) story = true;
+                    else if (s[p] == 0x40 || s[p] == 0x48) msg = true;
+                    else if (s[p] >= 1 && s[p] <= 3 && s[p + 1] < sc.ents && s[p + 1] != e) asks.push_back({s[p + 1], s[p + 2] & 31});
+                    p += L;
+                }
+                if (k != 1 && !key) continue;                // script 1 is [OK]; the others test the button
+                loot(s, a, b, got);
+                for (auto &q : asks) {
+                    size_t qa, qb; sc.script_range(q.first, q.second, qa, qb);
+                    loot(s, qa, qb, got);
+                }
+                // a line that only checks the story is a scene's trigger (elminn_2: "you're late!"); a
+                // message another entity shows is someone across a counter, who has a dot already
+                says |= msg && (key || !story);
+            }
+            const int X = m.tx(px, py), Z = m.tz(px, py);
+            if (got.n && got.n <= 3 && got.all) {
+                for (Shape &o : m.s) {
+                    if ((o.kind != 5 && o.kind != 10) || o.taken != got.bits) continue;
+                    if (o.kind == 10) {                      // several lines around one thing
+                        const int k = (int)o.lines.size();
+                        o.v[0] = (o.v[0] * k + X) / (k + 1); o.v[1] = (o.v[1] * k + Z) / (k + 1);
+                        o.lines.push_back(e);
+                    }
+                    return;
+                }
+                Shape it{10, {X, Z, 0, 0}};
+                it.label = got.what; it.sub = got.sub; it.taken = got.bits; it.lines = {e};
+                m.s.push_back(it);
+            } else if (!got.n && says && !leaves) {
+                for (Look &l : looks)
+                    if (std::abs(l.x / l.n - X) < 120 && std::abs(l.z / l.n - Z) < 120) { l.x += X; l.z += Z; l.n++; l.lines.push_back(e); return; }
+                looks.push_back({X, Z, 1, {e}});
+            }
+        };
+        std::vector<std::array<int, 4>> lines;               // after the models, so a find that has one is not shown twice
         for (int e = 0; e < sc.ents && e < 64; e++) {
             size_t a, b; sc.range(e, a, b);
             const uint8_t *s = sc.s;
             bool pc = false, have_xyz = false, have_line = false;
             int x = 0, y = 0, lx1 = 0, ly1 = 0, lx2 = 0, ly2 = 0, jump = -1, model = -1;
-            std::string what;
-            int sub = 0;
+            bool ladder = false;
             for (size_t p = a; p < b;) {
                 const int L = op_len(s + p, s + b);
                 if (p + L > b) break;
                 switch (s[p]) {
+                case 0xC2: ladder = true; break;
                 case 0xA0: pc = true; break;
                 case 0xA1: if (model < 0) model = s[p + 1]; break;   // CHAR: the entity's model
                 case 0xA5: if (!have_xyz && s[p + 1] == 0 && s[p + 2] == 0) { x = s16(s + p + 3); y = s16(s + p + 5); have_xyz = true; } break;
                 case 0xD0: if (!have_line) { lx1 = s16(s + p + 1); ly1 = s16(s + p + 3); lx2 = s16(s + p + 7); ly2 = s16(s + p + 9); have_line = true; } break;
                 case 0x60: if (jump < 0) jump = u16(s + p + 1); break;
-                case 0x58: if (what.empty() && s[p + 1] == 0) what = ff7_companion_item_name(u16(s + p + 2)); break;
-                case 0x5B: if (what.empty() && s[p + 1] == 0 && s[p + 2] == 0) { what = ff7_companion_materia_name(s[p + 3]); sub = 1; } break;
-                case 0x39: if (what.empty() && s[p + 1] == 0) { char g[32]; snprintf(g, sizeof g, "%u gil", u32(s + p + 2)); what = g; sub = 2; } break;
                 default: break;
                 }
                 p += L;
@@ -382,11 +505,32 @@ void build(const Field &f, int field_id, AreaMap &m) {
                 for (const Shape &o : m.s)
                     if (o.kind == 7 && std::abs(o.v[0] - m.tx(px, py)) < 150 && std::abs(o.v[1] - m.tz(px, py)) < 150) dup = true;
                 if (!dup) { Shape sv{7, {m.tx(px, py), m.tz(px, py), 0, 0}}; sv.label = "Save"; sv.model = model; m.s.push_back(sv); }
-            } else if (!what.empty() && !pc && have_xyz) {
+            } else if (!pc && have_xyz) {
+                Loot got;
+                size_t seen = ~(size_t)0;
+                for (int k = 0; k < 32; k++) {
+                    size_t ka, kb; sc.script_range(e, k, ka, kb);
+                    if (ka == seen || ka >= kb) continue;
+                    seen = ka;
+                    loot(s, ka, kb, got);
+                }
+                if (!got.n) continue;
                 Shape it{5, {m.tx(px, py), m.tz(px, py), 0, 0}};
-                it.label = what; it.model = model; it.sub = sub;
+                it.label = got.what; it.model = model; it.sub = got.sub;
+                if (got.all) it.taken = got.bits;
                 m.s.push_back(it);
-            }
+            } else if (!pc && model < 0 && have_line) lines.push_back({e, px, py, jump >= 0 || ladder});
+        }
+        for (auto &l : lines) line_entity(l[0], l[1], l[2], l[3] != 0);
+        for (const Look &l : looks) {
+            const int X = l.x / l.n, Z = l.z / l.n;
+            bool near = false;                               // a line around something already marked
+            for (const Shape &o : m.s)
+                if ((o.kind == 5 || o.kind == 7 || o.kind == 10) && std::abs(o.v[0] - X) < 60 && std::abs(o.v[1] - Z) < 60) near = true;
+            if (near) continue;
+            Shape d{11, {X, Z, 0, 0}};
+            d.lines = l.lines;
+            m.s.push_back(d);
         }
     }
 }
@@ -457,12 +601,20 @@ extern "C" void ff7_areamap_tick() {
         g_geo.swap(js);
         g_rev = rev;
     }
-    int counts[10] = {0};
-    for (const Shape &s : g_map.s) if (s.kind >= 0 && s.kind < 10) counts[s.kind]++;
-    ffnx_info("areamap: field %d %s \"%s\": %d floor, %d walls, %d exits, %d items, %d saves (%lld ms)\n", fid,
-              g_map.id.c_str(), g_map.name.c_str(), counts[0], counts[9], counts[8], counts[5], counts[7],
+    int counts[12] = {0};
+    for (const Shape &s : g_map.s) if (s.kind >= 0 && s.kind < 12) counts[s.kind]++;
+    ffnx_info("areamap: field %d %s \"%s\": %d floor, %d walls, %d exits, %d items, %d hidden finds, %d to look at, %d saves (%lld ms)\n", fid,
+              g_map.id.c_str(), g_map.name.c_str(), counts[0], counts[9], counts[8], counts[5], counts[10], counts[11], counts[7],
               (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
-    if (std::getenv("FF7_AREAMAP_DUMP")) ffnx_info("areamap: %s\n", g_geo.substr(0, 2000).c_str());
+    if (std::getenv("FF7_AREAMAP_DUMP")) {
+        for (const Shape &s : g_map.s) {
+            if (s.kind != 5 && s.kind != 10 && s.kind != 11) continue;
+            std::string w;
+            for (int b : s.taken) w += " bit " + std::to_string(b / 8) + "." + std::to_string(b % 8);
+            for (int l : s.lines) w += " line " + std::to_string(l);
+            ffnx_info("areamap: kind %d at %d,%d model %d \"%s\"%s\n", s.kind, s.v[0], s.v[1], s.model, s.label.c_str(), w.c_str());
+        }
+    }
 }
 
 std::string ff7_areamap_live() {
@@ -506,6 +658,31 @@ std::string ff7_areamap_live() {
         snprintf(b, sizeof b, ",\"p\":[%d,%d,%d],\"pd\":%d", g_map.tx(x, y), g_map.tz(x, y), deg, dir);
         j += b;
     }
+    // what is not there now: taken, or its line switched off; taken with the model still shown: opened
+    if (!ff7_externals.savemap) return none("no savemap", 0);
+    const uint8_t *vars = (const uint8_t *)ff7_externals.savemap + k_vars;
+    const int nlines = *(const int16_t *)G2H(k_line_count);
+    auto line_on = [&](int e) {
+        const int l = *(const uint8_t *)G2H((k_entity_line + e));
+        return l >= nlines || *(const uint8_t *)G2H((k_lines + 0x18 * l + 0x0C)) != 0;
+    };
+    std::string off, open;
+    for (size_t i = 0; i < g_map.s.size(); i++) {
+        const Shape &s = g_map.s[i];
+        if (s.kind != 5 && s.kind != 10 && s.kind != 11) continue;
+        bool gone = !s.taken.empty();
+        for (int t : s.taken) if (!(vars[t >> 3] >> (t & 7) & 1)) gone = false;
+        if (gone && s.kind == 5 && s.model >= 0 && s.model < n && visible(s.model)) {
+            open += (open.empty() ? "" : ",") + std::to_string(i);
+            continue;
+        }
+        if (!gone && !s.lines.empty()) {
+            gone = true;
+            for (int e : s.lines) if (line_on(e)) gone = false;
+        }
+        if (gone) off += (off.empty() ? "" : ",") + std::to_string(i);
+    }
+    j += ",\"off\":[" + off + "],\"open\":[" + open + "]";
     j += ",\"a\":[";
     bool first = true;
     for (int i = 0; i < n; i++) {
