@@ -23,6 +23,7 @@ extern "C" {
 #include "gamehacks.h"
 #include "log.h"
 #include "ff7_text_utf8.h"
+#include "shown_hp.h"
 #include <algorithm>
 #include "ff7.h"
 #include "ff7_savestate.h"
@@ -390,7 +391,7 @@ unsigned g_hold_key[10];      // formation << 8 | type, + 1, of the enemy it bel
 bool g_hold_number[60];       // display_battle_damage in that effect60 slot last frame
 
 int game_shown_hp(int i, int cur, int max) {
-    const int v = *(const uint16_t *)G2H((k_shown_hp + k_shown_stride * i));
+    const int v = ff7_whole_shown_hp(*(const uint16_t *)G2H((k_shown_hp + k_shown_stride * i)), cur, max);
     return v <= max ? v : cur;   // a record not set up for this battle: the real HP
 }
 

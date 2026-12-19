@@ -28,6 +28,7 @@ extern "C" {
 #include "common.h"
 #include "globals.h"
 #include "ff7.h"
+#include "shown_hp.h"
 
 extern "C" void ff7_platform_rumble(int amplitude, int ms);   // src/android: 0 stops it
 
@@ -39,6 +40,7 @@ int g_level;   // 0 off, 1 light, 2 strong
 
 constexpr uint32_t k_shown_hp = 0x9A8B14 + 0x38, k_shown_stride = 0x44;
 int g_prev_hp[10];
+FF7ShownHp g_shown[10];
 bool g_number[60];              // display_battle_damage in that effect60 slot last frame
 int g_credit[10];               // damage already played from its number, not yet shown
 clk::time_point g_credit_at[10];
@@ -117,9 +119,9 @@ void battle_frame(clk::time_point now, bool settling) {
     battle_ai_context *bc = ff7_externals.battle_context;
     int shown[10], cur[10], max[10];
     for (int i = 0; i < 10; i++) {
-        shown[i] = *(const uint16_t *)G2H((k_shown_hp + k_shown_stride * i));
         cur[i] = bc->actor_vars[i].currentHP;
         max[i] = i == 3 ? 0 : bc->actor_vars[i].maxHP;   // 0: no actor
+        shown[i] = g_shown[i].follow(*(const uint16_t *)G2H((k_shown_hp + k_shown_stride * i)), cur[i], max[i], settling);
     }
 
     // A damage number coming up (FFNx's effect60 queue gets display_battle_damage, field_E the
@@ -168,6 +170,7 @@ void battle_frame(clk::time_point now, bool settling) {
 
 extern "C" void ff7_rumble_set_level(int level) {
     g_level = level < 0 ? 0 : level > 2 ? 2 : level;
+    for (FF7ShownHp &s : g_shown) s.max = 0;   // not followed while off: start again from the real HP
     std::fprintf(stderr, "[rumble] %s\n", g_level == 0 ? "off" : g_level == 1 ? "light" : "strong");
 }
 
