@@ -378,6 +378,11 @@ EDITS = [
      '#else\n'
      '\treturn common_externals.engine_wndproc(hwnd, uMsg, wParam, lParam);\n'
      '#endif\n'),
+    # A copy of the screen is clamped at its edges only for the battle swirl (FFNx 1e9814d1 did it
+    # for every one): Neo Bahamut's rising ground repeats its copy of the floor, and clamped it was
+    # nothing but streaks (GitHub #144).
+    ('renderer.cpp', 'if (internalState.bIsMovie || internalState.bIsFBTexture) flags |=',
+     'if (internalState.bIsMovie || (internalState.bIsFBTexture && (ff8 || getmode()->driver_mode == MODE_SWIRL))) flags |='),
     # Vulkan that does not start falls back to bgfx's Noop renderer, and FFNx then stops on a
     # missing shader file (GitHub issue #8). Say what happened instead, with bgfx's Vulkan
     # start-up traces (patches/bgfx/0004); FF7_TEST_VK_TRACE=1 prints them on any device.
