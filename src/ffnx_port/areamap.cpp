@@ -12,9 +12,13 @@
 //      (x,z,0,0), 8 exit (a line x1,z1,x2,z2, label = where it leads), 9 wall (x1,z1,x2,z2).
 //      10 a hidden find (x,z,0,0: no model, only a line the player presses OK at), 11 something
 //      else to look at the same way (a message, nothing to take).
+//      12 a ladder's end (x,z,0,0; second value 1 it goes up from here, 2 down).
 //      (1-3 solids, 4 exit box and 6 chest are other games'.)
+//      Then "lv":[...] each shape's level (-1 none) and "levels":[[zlow,zhigh],...]: the walkmesh's
+//      pieces, up is +. A level is floor joined by its edges; levels meet by ladders and jumps.
 //   2. the live part, in the ~100 ms companion snapshot (ff7_areamap_live):
-//        "map":{"rev":N,"id":"md1stin","p":[x,z,deg],"off":[i,...],"open":[i,...],"a":[[x,z],...]}
+//        "map":{"rev":N,"id":"md1stin","p":[x,z,deg],"lv":L,"off":[i,...],"open":[i,...],"a":[[x,z],...]}
+//      lv: the level the player stands on.
 //      p the player (deg 0 = up on the map, clockwise), a the other characters on view (models
 //      shown: +0x62 of their field model). off: shapes (by their place in s) not there now: taken,
 //      or their line is switched off. open: taken, with the model still there (an opened chest).
@@ -273,6 +277,7 @@ Lgp g_lgp;
 // ---- the map ----------------------------------------------------------------------------------
 struct Shape {
     int kind; std::vector<int> v; std::string label; int model = -1; int sub = 0;   // sub: item 0, materia 1, gil 2
+    int lv = -1;                              // the level it is on (a piece of the walkmesh), -1 none
     std::vector<int> taken;                   // the savemap bits (byte * 8 + bit from k_vars) set when it is taken
     std::vector<int> lines;                   // the entities whose line it is (kinds 10 and 11)
 };
@@ -332,6 +337,20 @@ struct AreaMap {
     std::string id, name;
     float rx = 1, ry = 0;                     // screen right on the floor (unit)
     std::vector<Shape> s;
+    // levels: the walkmesh's pieces (triangles joined by their edges), each with its height range.
+    // Pieces meet only through a ladder, a jump or a script: Mako Reactor 1's upper ring (nmkin_4)
+    // lies beside the save point's floor on a top-down map, one ladder up.
+    std::vector<int> tri_lv;                  // each triangle's level
+    std::vector<std::array<int, 4>> tri;      // each triangle's centre x, y and height (field units), level
+    std::vector<std::pair<int, int>> levels;  // lowest and highest point (z, up is +)
+    int level_at(int x, int y, int z) const { // the level under a point (field units)
+        int best = -1; long long d = 1LL << 62;
+        for (const auto &t : tri) {
+            const long long k = (long long)(t[0] - x) * (t[0] - x) + (long long)(t[1] - y) * (t[1] - y) + 16LL * (t[2] - z) * (t[2] - z);
+            if (k < d) { d = k; best = t[3]; }
+        }
+        return best;
+    }
     int tx(float x, float y) const { return (int)lroundf(x * rx + y * ry); }
     int tz(float x, float y) const { return (int)lroundf(x * -ry + y * rx); }    // up = right turned 90 left
 };
@@ -375,9 +394,34 @@ void build(const Field &f, int field_id, AreaMap &m) {
         const uint32_t nt = u32(w);
         if (nt < 4096 && 4 + nt * 30u <= f.len(4)) {
             const uint8_t *acc = w + 4 + 24 * nt;
+            m.tri_lv.assign(nt, -1);
+            int nl = 0;
+            for (uint32_t t0 = 0; t0 < nt; t0++) {
+                if (m.tri_lv[t0] >= 0) continue;
+                std::vector<uint32_t> st{t0};
+                m.tri_lv[t0] = nl;
+                int lo = 1 << 30, hi = -(1 << 30);
+                while (!st.empty()) {
+                    const uint32_t t = st.back(); st.pop_back();
+                    for (int k = 0; k < 3; k++) {
+                        const int z = s16(w + 4 + 24 * t + 8 * k + 4);
+                        lo = std::min(lo, z); hi = std::max(hi, z);
+                        const uint16_t a = u16(acc + 6 * t + 2 * k);
+                        if (a < nt && m.tri_lv[a] < 0) { m.tri_lv[a] = nl; st.push_back(a); }
+                    }
+                }
+                m.levels.push_back({lo, hi});
+                nl++;
+            }
+            for (uint32_t t = 0; t < nt; t++) {
+                const uint8_t *v = w + 4 + 24 * t;
+                m.tri.push_back({(s16(v) + s16(v + 8) + s16(v + 16)) / 3, (s16(v + 2) + s16(v + 10) + s16(v + 18)) / 3,
+                                 (s16(v + 4) + s16(v + 12) + s16(v + 20)) / 3, m.tri_lv[t]});
+            }
             for (uint32_t t = 0; t < nt; t++) {
                 const uint8_t *v = w + 4 + 24 * t;
                 Shape tri{0, {}};
+                tri.lv = m.tri_lv[t];
                 int X[3], Z[3];
                 for (int k = 0; k < 3; k++) {
                     X[k] = m.tx(s16(v + 8 * k), s16(v + 8 * k + 2));
@@ -387,11 +431,11 @@ void build(const Field &f, int field_id, AreaMap &m) {
                 m.s.push_back(tri);
                 for (int k = 0; k < 3; k++)
                     if (u16(acc + 6 * t + 2 * k) == 0xFFFF)
-                        m.s.push_back({9, {X[k], Z[k], X[(k + 1) % 3], Z[(k + 1) % 3]}});
+                        { Shape wl{9, {X[k], Z[k], X[(k + 1) % 3], Z[(k + 1) % 3]}}; wl.lv = m.tri_lv[t]; m.s.push_back(wl); }
             }
         }
     }
-    auto door = [&](int x1, int y1, int x2, int y2, int dest) {
+    auto door = [&](int x1, int y1, int x2, int y2, int z, int dest) {
         const int ax = m.tx(x1, y1), az = m.tz(x1, y1), bx = m.tx(x2, y2), bz = m.tz(x2, y2);
         for (const Shape &o : m.s)              // the same exit twice (a gateway and a script's)
             if (o.kind == 8 && o.model == dest && std::abs((o.v[0] + o.v[2]) / 2 - (ax + bx) / 2) < 200 &&
@@ -399,6 +443,7 @@ void build(const Field &f, int field_id, AreaMap &m) {
         Shape d{8, {ax, az, bx, bz}};
         d.label = g_lgp.place(dest);
         d.model = dest;
+        d.lv = m.level_at((x1 + x2) / 2, (y1 + y2) / 2, z);
         m.s.push_back(d);
     };
     // gateways
@@ -407,7 +452,7 @@ void build(const Field &f, int field_id, AreaMap &m) {
         for (int i = 0; i < 12; i++, g += 24) {
             const int dest = u16(g + 18);
             if (dest == 0x7FFF || dest == 0 || dest >= 1200) continue;
-            door(s16(g), s16(g + 2), s16(g + 6), s16(g + 8), dest);
+            door(s16(g), s16(g + 2), s16(g + 6), s16(g + 8), (s16(g + 4) + s16(g + 10)) / 2, dest);
         }
     }
     // the scripts: place name, exits on lines, items, save points
@@ -470,22 +515,26 @@ void build(const Field &f, int field_id, AreaMap &m) {
                 looks.push_back({X, Z, 1, {e}});
             }
         };
-        std::vector<std::array<int, 4>> lines;               // after the models, so a find that has one is not shown twice
+        std::vector<std::array<int, 5>> lines;               // after the models, so a find that has one is not shown twice
+        std::vector<std::array<int, 3>> ladders;             // each climb's end: x, y, level
         for (int e = 0; e < sc.ents && e < 64; e++) {
             size_t a, b; sc.range(e, a, b);
             const uint8_t *s = sc.s;
             bool pc = false, have_xyz = false, have_line = false;
-            int x = 0, y = 0, lx1 = 0, ly1 = 0, lx2 = 0, ly2 = 0, jump = -1, model = -1;
+            int x = 0, y = 0, z = 0, xt = -1, lx1 = 0, ly1 = 0, lz = 0, lx2 = 0, ly2 = 0, jump = -1, model = -1;
             bool ladder = false;
             for (size_t p = a; p < b;) {
                 const int L = op_len(s + p, s + b);
                 if (p + L > b) break;
                 switch (s[p]) {
-                case 0xC2: ladder = true; break;
+                case 0xC2:                                   // LADER: where the climb ends (x, y, z, triangle)
+                    ladder = true;
+                    if (u16(s + p + 9) < m.tri_lv.size()) ladders.push_back({s16(s + p + 3), s16(s + p + 5), m.tri_lv[u16(s + p + 9)]});
+                    break;
                 case 0xA0: pc = true; break;
                 case 0xA1: if (model < 0) model = s[p + 1]; break;   // CHAR: the entity's model
-                case 0xA5: if (!have_xyz && s[p + 1] == 0 && s[p + 2] == 0) { x = s16(s + p + 3); y = s16(s + p + 5); have_xyz = true; } break;
-                case 0xD0: if (!have_line) { lx1 = s16(s + p + 1); ly1 = s16(s + p + 3); lx2 = s16(s + p + 7); ly2 = s16(s + p + 9); have_line = true; } break;
+                case 0xA5: if (!have_xyz && s[p + 1] == 0 && s[p + 2] == 0) { x = s16(s + p + 3); y = s16(s + p + 5); z = s16(s + p + 7); xt = u16(s + p + 9); have_xyz = true; } break;
+                case 0xD0: if (!have_line) { lx1 = s16(s + p + 1); ly1 = s16(s + p + 3); lz = s16(s + p + 5); lx2 = s16(s + p + 7); ly2 = s16(s + p + 9); have_line = true; } break;
                 case 0x60: if (jump < 0) jump = u16(s + p + 1); break;
                 default: break;
                 }
@@ -494,17 +543,17 @@ void build(const Field &f, int field_id, AreaMap &m) {
             std::string nm = sc.name(e);
             for (char &c : nm) c = (char)tolower((unsigned char)c);
             const bool save = nm.rfind("save", 0) == 0 || nm.rfind("mk_save", 0) == 0;
-            int px, py;
-            if (have_xyz) { px = x; py = y; }
-            else if (have_line) { px = (lx1 + lx2) / 2; py = (ly1 + ly2) / 2; }
+            int px, py, lv;
+            if (have_xyz) { px = x; py = y; lv = xt >= 0 && xt < (int)m.tri_lv.size() ? m.tri_lv[xt] : m.level_at(x, y, z); }
+            else if (have_line) { px = (lx1 + lx2) / 2; py = (ly1 + ly2) / 2; lv = m.level_at(px, py, lz); }
             else continue;
-            if (have_line && jump > 0 && jump < 1200 && !save) door(lx1, ly1, lx2, ly2, jump);
+            if (have_line && jump > 0 && jump < 1200 && !save) door(lx1, ly1, lx2, ly2, lz, jump);
             if (save) {
                 // one marker per save point: the crystal's model, or the line that switches it on
                 bool dup = false;
                 for (const Shape &o : m.s)
                     if (o.kind == 7 && std::abs(o.v[0] - m.tx(px, py)) < 150 && std::abs(o.v[1] - m.tz(px, py)) < 150) dup = true;
-                if (!dup) { Shape sv{7, {m.tx(px, py), m.tz(px, py), 0, 0}}; sv.label = "Save"; sv.model = model; m.s.push_back(sv); }
+                if (!dup) { Shape sv{7, {m.tx(px, py), m.tz(px, py), 0, 0}}; sv.label = "Save"; sv.model = model; sv.lv = lv; m.s.push_back(sv); }
             } else if (!pc && have_xyz) {
                 Loot got;
                 size_t seen = ~(size_t)0;
@@ -516,12 +565,30 @@ void build(const Field &f, int field_id, AreaMap &m) {
                 }
                 if (!got.n) continue;
                 Shape it{5, {m.tx(px, py), m.tz(px, py), 0, 0}};
-                it.label = got.what; it.model = model; it.sub = got.sub;
+                it.label = got.what; it.model = model; it.sub = got.sub; it.lv = lv;
                 if (got.all) it.taken = got.bits;
                 m.s.push_back(it);
-            } else if (!pc && model < 0 && have_line) lines.push_back({e, px, py, jump >= 0 || ladder});
+            } else if (!pc && model < 0 && have_line) lines.push_back({e, px, py, jump >= 0 || ladder, lv});
         }
-        for (auto &l : lines) line_entity(l[0], l[1], l[2], l[3] != 0);
+        for (auto &l : lines) { const size_t was = m.s.size(); line_entity(l[0], l[1], l[2], l[3] != 0); for (size_t i = was; i < m.s.size(); i++) m.s[i].lv = l[4]; }
+        // ladders: a mark at each end, pointing the way it goes from there (sub 1 up, 2 down)
+        for (auto &a : ladders) {
+            const int X = m.tx(a[0], a[1]), Z = m.tz(a[0], a[1]);
+            bool dup = false;
+            for (const Shape &o : m.s) if (o.kind == 12 && o.lv == a[2] && std::abs(o.v[0] - X) < 80 && std::abs(o.v[1] - Z) < 80) dup = true;
+            if (dup) continue;
+            int other = -1; long long d = 1LL << 62;
+            for (auto &b2 : ladders) {
+                if (b2[2] == a[2]) continue;
+                const long long k = (long long)(b2[0] - a[0]) * (b2[0] - a[0]) + (long long)(b2[1] - a[1]) * (b2[1] - a[1]);
+                if (k < d) { d = k; other = b2[2]; }
+            }
+            Shape l{12, {X, Z, 0, 0}};
+            l.lv = a[2];
+            if (other >= 0 && a[2] < (int)m.levels.size() && other < (int)m.levels.size())
+                l.sub = m.levels[other].first + m.levels[other].second > m.levels[a[2]].first + m.levels[a[2]].second ? 1 : 2;
+            m.s.push_back(l);
+        }
         for (const Look &l : looks) {
             const int X = l.x / l.n, Z = l.z / l.n;
             bool near = false;                               // a line around something already marked
@@ -530,6 +597,7 @@ void build(const Field &f, int field_id, AreaMap &m) {
             if (near) continue;
             Shape d{11, {X, Z, 0, 0}};
             d.lines = l.lines;
+            for (auto &q : lines) if (q[0] == l.lines[0]) d.lv = q[4];
             m.s.push_back(d);
         }
     }
@@ -549,6 +617,11 @@ std::string geometry_json(const AreaMap &m, unsigned rev) {
         if (!s.label.empty()) { j += ",\""; j += json_esc(s.label); j += "\""; }
         j += "]";
     }
+    // each shape's level (-1: none), and the levels' height ranges (up is +)
+    j += "],\"lv\":[";
+    for (size_t i = 0; i < m.s.size(); i++) { snprintf(b, sizeof b, "%s%d", i ? "," : "", m.s[i].lv); j += b; }
+    j += "],\"levels\":[";
+    for (size_t i = 0; i < m.levels.size(); i++) { snprintf(b, sizeof b, "%s[%d,%d]", i ? "," : "", m.levels[i].first, m.levels[i].second); j += b; }
     j += "]}";
     return j;
 }
@@ -601,10 +674,10 @@ extern "C" void ff7_areamap_tick() {
         g_geo.swap(js);
         g_rev = rev;
     }
-    int counts[12] = {0};
-    for (const Shape &s : g_map.s) if (s.kind >= 0 && s.kind < 12) counts[s.kind]++;
-    ffnx_info("areamap: field %d %s \"%s\": %d floor, %d walls, %d exits, %d items, %d hidden finds, %d to look at, %d saves (%lld ms)\n", fid,
-              g_map.id.c_str(), g_map.name.c_str(), counts[0], counts[9], counts[8], counts[5], counts[10], counts[11], counts[7],
+    int counts[13] = {0};
+    for (const Shape &s : g_map.s) if (s.kind >= 0 && s.kind < 13) counts[s.kind]++;
+    ffnx_info("areamap: field %d %s \"%s\": %d floor on %zu levels, %d walls, %d exits, %d items, %d hidden finds, %d to look at, %d saves, %d ladder ends (%lld ms)\n", fid,
+              g_map.id.c_str(), g_map.name.c_str(), counts[0], g_map.levels.size(), counts[9], counts[8], counts[5], counts[10], counts[11], counts[7], counts[12],
               (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
     if (std::getenv("FF7_AREAMAP_DUMP")) {
         for (const Shape &s : g_map.s) {
@@ -657,6 +730,9 @@ std::string ff7_areamap_live() {
         if (deg < 0) deg += 360;
         snprintf(b, sizeof b, ",\"p\":[%d,%d,%d],\"pd\":%d", g_map.tx(x, y), g_map.tz(x, y), deg, dir);
         j += b;
+        // the level the player is on: their walkmesh triangle (+0x78)
+        const unsigned t = *(const uint16_t *)(raw + 0x88 * pm + 0x78);
+        if (t < g_map.tri_lv.size()) { snprintf(b, sizeof b, ",\"lv\":%d", g_map.tri_lv[t]); j += b; }
     }
     // what is not there now: taken, or its line switched off; taken with the model still shown: opened
     if (!ff7_externals.savemap) return none("no savemap", 0);
