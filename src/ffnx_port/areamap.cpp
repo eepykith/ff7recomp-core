@@ -17,13 +17,21 @@
 //      Then "lv":[...] each shape's level (-1 none) and "levels":[[zlow,zhigh],...]: the walkmesh's
 //      pieces, up is +. A level is floor joined by its edges; levels meet by ladders and jumps.
 //   2. the live part, in the ~100 ms companion snapshot (ff7_areamap_live):
-//        "map":{"rev":N,"id":"md1stin","p":[x,z,deg],"lv":L,"off":[i,...],"open":[i,...],"a":[[x,z],...]}
+//        "map":{"rev":N,"id":"md1stin","p":[x,z,deg],"lv":L,"off":[i,...],"open":[i,...],
+//               "at":[[i,x,z,lv],...],"a":[[x,z],...]}
 //      lv: the level the player stands on.
 //      p the player (deg 0 = up on the map, clockwise), a the other characters on view (models
 //      shown: +0x62 of their field model). off: shapes (by their place in s) not there now: taken,
-//      or their line is switched off. open: taken, with the model still there (an opened chest).
+//      their line is switched off, or their model is hidden (the scripts that hide one also stop it
+//      being talked to). open: taken, with the model still there (an opened chest). at: items whose
+//      model is not where the script first puts it, where it is now and its level (md1stin's guards
+//      fall elsewhere than they stood).
 //      Taken is a savemap bit of its own in FF7: the one set beside the script's STITM / SMTRA /
-//      GOLDu (BITON, or OR with one bit), not a hidden model (md1stin's guards stay visible).
+//      GOLDu (BITON, or OR with one bit), not a hidden model (md1stin's guards stay visible). Several
+//      things can share their bits: md1stin has two potions and either body gives both, so both stay
+//      until the second is taken.
+//      Someone who talks and also gives something (Domino, Priscilla) is a person, one of a, not an
+//      item: a character's model that asks something or has more messages than gives.
 // Map units are the walkmesh's, turned so that up on the map is "into the screen" for the
 // field's camera, the way the player sees the field (x right, z up).
 //
@@ -33,6 +41,9 @@
 //     12 bytes, 8 creator, 8 name, entity names (8 each), AKAO offsets (u32 each), then each
 //     entity's 32 script offsets (u16). Offsets count from the section's data.
 //   1 camera: the view matrix's rows (3 x s16, 4096 = 1): right, down, forward.
+//   2 models: u16 ?, u16 models, u16 scale, then each model's name (u16 length; objects are named
+//     "<field>fieldbg_...", characters "<field>std_...", "sub_..." and so on), u16 ?, 8 file name,
+//     4 scale, u16 animations, 30 light, each animation's name (u16 length) and u16 ?.
 //   4 walkmesh: u32 triangles, 24 bytes each (3 x s16 x,y,z,pad; z is height), then 6 bytes
 //     each: the triangle across each edge (0xFFFF: none, a wall).
 //   7 triggers: field_trigger_header (ff7.h), 12 gateways at +0x38 (24 bytes each).
@@ -126,6 +137,29 @@ struct Field {
     const uint8_t *data(int i) const { return d + off(i) + 4; }
     size_t len(int i) const { return u32(d + off(i)); }
 };
+
+// Section 2: which models are characters. Objects (chests, potions, materia, doors) are the ones
+// the field's makers named "fieldbg_"; a model whose name cannot be read counts as an object.
+std::vector<bool> characters(const Field &f) {
+    std::vector<bool> r;
+    if (!f.ok(2) || f.len(2) < 6) return r;
+    const uint8_t *d = f.data(2);
+    const size_t n = f.len(2);
+    const unsigned count = u16(d + 2);
+    size_t p = 6;
+    for (unsigned i = 0; i < count && p + 2 <= n; i++) {
+        const size_t l = u16(d + p);
+        if (p + 2 + l + 46 > n) break;
+        const std::string name((const char *)d + p + 2, l);
+        p += 2 + l + 2 + 8 + 4;
+        unsigned anims = u16(d + p);
+        p += 2 + 30;
+        for (; anims && p + 2 <= n; anims--) p += 2 + u16(d + p) + 2;
+        if (anims) break;
+        r.push_back(!name.empty() && name.find("fieldbg_") == std::string::npos);
+    }
+    return r;
+}
 
 // Section 0's entities and text.
 struct Scripts {
@@ -461,6 +495,9 @@ void build(const Field &f, int field_id, AreaMap &m) {
         m.name = sc.place();
         if (!g_lgp.seen_read) g_lgp.read_seen();
         if (auto k = g_lgp.seen.find(field_id); k != g_lgp.seen.end()) m.name = k->second;
+        const std::vector<bool> character = characters(f);
+        std::vector<std::vector<int>> given;                 // the bits of what people hand over: not finds either
+        std::vector<std::array<int, 2>> givers;              // and where they are: a line around one is them
         struct Look { int x, z, n; std::vector<int> lines; };
         std::vector<Look> looks;
         // a line with no model the player presses OK at: what it hands over (itself or through the
@@ -497,6 +534,7 @@ void build(const Field &f, int field_id, AreaMap &m) {
             }
             const int X = m.tx(px, py), Z = m.tz(px, py);
             if (got.n && got.n <= 3 && got.all) {
+                if (std::find(given.begin(), given.end(), got.bits) != given.end()) return;
                 for (Shape &o : m.s) {
                     if ((o.kind != 5 && o.kind != 10) || o.taken != got.bits) continue;
                     if (o.kind == 10) {                      // several lines around one thing
@@ -522,11 +560,15 @@ void build(const Field &f, int field_id, AreaMap &m) {
             const uint8_t *s = sc.s;
             bool pc = false, have_xyz = false, have_line = false;
             int x = 0, y = 0, z = 0, xt = -1, lx1 = 0, ly1 = 0, lz = 0, lx2 = 0, ly2 = 0, jump = -1, model = -1;
-            bool ladder = false;
+            bool ladder = false, asks = false;
+            int says = 0, hands = 0;
             for (size_t p = a; p < b;) {
                 const int L = op_len(s + p, s + b);
                 if (p + L > b) break;
+                hands += gives(s + p);
                 switch (s[p]) {
+                case 0x40: says++; break;                    // MESSAGE
+                case 0x48: asks = true; break;               // ASK
                 case 0xC2:                                   // LADER: where the climb ends (x, y, z, triangle)
                     ladder = true;
                     if (u16(s + p + 9) < m.tri_lv.size()) ladders.push_back({s16(s + p + 3), s16(s + p + 5), m.tri_lv[u16(s + p + 9)]});
@@ -564,6 +606,12 @@ void build(const Field &f, int field_id, AreaMap &m) {
                     loot(s, ka, kb, got);
                 }
                 if (!got.n) continue;
+                // someone who talks, not a thing (or a body, which only says what was on it)
+                if (model >= 0 && model < (int)character.size() && character[model] && (asks || says > hands)) {
+                    if (got.all) given.push_back(got.bits);
+                    givers.push_back({m.tx(px, py), m.tz(px, py)});
+                    continue;
+                }
                 Shape it{5, {m.tx(px, py), m.tz(px, py), 0, 0}};
                 it.label = got.what; it.model = model; it.sub = got.sub; it.lv = lv;
                 if (got.all) it.taken = got.bits;
@@ -594,6 +642,7 @@ void build(const Field &f, int field_id, AreaMap &m) {
             bool near = false;                               // a line around something already marked
             for (const Shape &o : m.s)
                 if ((o.kind == 5 || o.kind == 7 || o.kind == 10) && std::abs(o.v[0] - X) < 60 && std::abs(o.v[1] - Z) < 60) near = true;
+            for (const auto &g : givers) if (std::abs(g[0] - X) < 60 && std::abs(g[1] - Z) < 60) near = true;
             if (near) continue;
             Shape d{11, {X, Z, 0, 0}};
             d.lines = l.lines;
@@ -742,10 +791,21 @@ std::string ff7_areamap_live() {
         const int l = *(const uint8_t *)G2H((k_entity_line + e));
         return l >= nlines || *(const uint8_t *)G2H((k_lines + 0x18 * l + 0x0C)) != 0;
     };
-    std::string off, open;
+    std::string off, open, at;
     for (size_t i = 0; i < g_map.s.size(); i++) {
         const Shape &s = g_map.s[i];
         if (s.kind != 5 && s.kind != 10 && s.kind != 11) continue;
+        if (s.kind == 5 && s.model >= 0 && s.model < n) {
+            if (!visible(s.model)) { off += (off.empty() ? "" : ",") + std::to_string(i); continue; }
+            float x, y;
+            pos(s.model, x, y);
+            const int X = g_map.tx(x, y), Z = g_map.tz(x, y);
+            if ((x != 0 || y != 0) && (std::abs(X - s.v[0]) > 8 || std::abs(Z - s.v[1]) > 8)) {
+                const unsigned t = *(const uint16_t *)(raw + 0x88 * s.model + 0x78);
+                snprintf(b, sizeof b, "%s[%zu,%d,%d,%d]", at.empty() ? "" : ",", i, X, Z, t < g_map.tri_lv.size() ? g_map.tri_lv[t] : s.lv);
+                at += b;
+            }
+        }
         bool gone = !s.taken.empty();
         for (int t : s.taken) if (!(vars[t >> 3] >> (t & 7) & 1)) gone = false;
         if (gone && s.kind == 5 && s.model >= 0 && s.model < n && visible(s.model)) {
@@ -758,7 +818,7 @@ std::string ff7_areamap_live() {
         }
         if (gone) off += (off.empty() ? "" : ",") + std::to_string(i);
     }
-    j += ",\"off\":[" + off + "],\"open\":[" + open + "]";
+    j += ",\"off\":[" + off + "],\"open\":[" + open + "],\"at\":[" + at + "]";
     j += ",\"a\":[";
     bool first = true;
     for (int i = 0; i < n; i++) {
