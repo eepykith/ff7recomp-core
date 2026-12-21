@@ -116,7 +116,8 @@ constexpr uint32_t k_party_rec = 0xDBA498 + 0x10, k_party_rec_stride = 0x440;
 constexpr uint32_t k_limit = 0x9A8DC0, k_limit_stride = 0x34, k_limit_ready = 0x9A889E;
 
 // What the speed button (bottom screen, L3+R1) steps through (FF8Recomp #18, all ports):
-// 0 = 1x 2x 3x, 1 = 1x 1.5x 2x 3x, 2 = 1.5x on/off, 3 = 2x on/off. boosters.txt "speedsteps=N".
+// 0 = 1x 2x 3x, 1 = 1x 1.5x 2x 3x, 2 = 1.5x on/off, 3 = 2x on/off, 4 = 3x on/off (#149).
+// boosters.txt "speedsteps=N".
 int g_speed_steps = 0;
 
 // files/boosters.txt beside the game folder (as quickboot.txt): "speed=3" (or 1.5),
@@ -136,7 +137,7 @@ void read_defaults() {
             if (s >= 1.0 && s <= 3.0) gamehacks.companionSetSpeed(s);
         } else if (!std::strcmp(key, "speedsteps")) {
             const int n = std::atoi(val);
-            if (n >= 0 && n <= 3) g_speed_steps = n;
+            if (n >= 0 && n <= 4) g_speed_steps = n;
         } else if (!std::strcmp(key, "encounters")) {
             gamehacks.companionSetBattles(std::strcmp(val, "off") != 0);
         } else if (!std::strcmp(key, "battle")) {
@@ -208,6 +209,7 @@ extern "C" void ff7_boosters_command(int cmd) {
         case 1:  next = now < 0.9 ? 1.0 : now < 1.25 ? 1.5 : now < 1.75 ? 2.0 : now < 2.5 ? 3.0 : 1.0; break;   // 1 1.5 2 3
         case 2:  next = now > 1.01 ? 1.0 : 1.5; break;                                                     // 1.5 on/off
         case 3:  next = now > 1.01 ? 1.0 : 2.0; break;                                                     // 2 on/off
+        case 4:  next = now > 1.01 ? 1.0 : 3.0; break;                                                     // 3 on/off (#149)
         default: next = now < 0.9 ? 1.0 : now < 1.5 ? 2.0 : now < 2.5 ? 3.0 : 1.0; break;                 // 1 2 3
         }
         gamehacks.companionSetSpeed(next);
