@@ -86,6 +86,23 @@ EDITS = [
      '#ifdef FFNX_ANDROID\n'
      '\tbool ff7rSFXLoops(int channel) { return _engine.getLooping(_sfxChannels[channel - 1].handle); }   // FF7Recomp (#116)\n'
      '#endif\n'),
+    # save states: the music around a battle (src/ffnx_port/savestate_ffnx.cpp)
+    ('audio.h',
+     '\tuint32_t currentMusicId(int channel);\n',
+     '\tuint32_t currentMusicId(int channel);\n'
+     '#ifdef FFNX_ANDROID\n'
+     "\t// FF7Recomp: for the save states: a channel's track by name, and the track waiting (paused) for the battle to end\n"
+     '\tconst std::string &ff7rMusicName(int channel) { return _musics[channel].sourceName; }\n'
+     '\tbool ff7rPausedMusic(uint32_t *id, std::string *name) {\n'
+     '\t\tif (_musicStack.empty()) return false;\n'
+     '\t\t*id = _musicStack.top().id;\n'
+     '\t\t*name = _musicStack.top().sourceName;\n'
+     '\t\treturn true;\n'
+     '\t}\n'
+     '\tvoid ff7rForgetPausedMusic() {\n'
+     '\t\tfor (; !_musicStack.empty(); _musicStack.pop()) _engine.stop(_musicStack.top().handle);\n'
+     '\t}\n'
+     '#endif\n'),
     # GitHub #42: the app sends the pad's A (the bottom button on an Android pad) as XInput B
     # (FF7 confirms with Circle, XInput B) and B as XInput A. The Xbox prompt icons name the
     # XInput button, so Config > Customize and the field prompts showed B for the button marked

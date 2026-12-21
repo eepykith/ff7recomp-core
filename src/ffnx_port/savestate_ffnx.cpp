@@ -35,6 +35,7 @@ extern "C" {
 
 void stop_music_for_channel(int channel);   // music.cpp
 extern bool next_music_channel;             // music.cpp: the channel ff7_play_midi plays on
+bool no_loop(uint32_t midi);                // music.cpp
 void ff7r_lgp_files_forget();               // ff7/file.cpp (FF7Recomp)
 void ff7r_disk_files_each(void (*fn)(uint32_t block, const char *path, const char *mode, long pos, void *ctx), void *ctx);
 void ff7r_disk_files_close_all();
@@ -187,33 +188,87 @@ const ff7_savestate_hook g_facial_hook = { "ffnx-facial", nullptr, facial_save, 
 // FFNx sets these up when a scene is entered (the game's own calls), which a load skips: the
 // music the state had, and the field caches and widescreen layout FFNx derives from the field.
 // Channel 1 is where FFNx plays battle music (external_music_resume), with the area's track
-// paused on channel 0. Its fields are appended: states from before have only the first three.
+// paused aside, to go on after the battle. The tracks' names say which file a music pack chose
+// (bat_<battle>, field_<name>): FFNx picks by the running game's mode, which is another one
+// during a load. Fields are appended: states from before have only the first three, or five.
 struct SceneState {
     uint32_t music_id; uint32_t music_playing; int32_t mode;
     uint32_t music1_id; uint32_t music1_playing;
+    uint32_t paused_id; uint32_t paused;
+    char name[2][64]; char paused_name[64];
 };
 SceneState g_scene_loaded;
-bool g_scene_have, g_scene_have_ch1;
+bool g_scene_have, g_scene_have_ch1, g_scene_have_names;
+
+// Is the channel playing this track (this file)?
+bool music_is(int channel, uint32_t id, const char *name) {
+    return nxAudioEngine.isMusicPlaying(channel) && nxAudioEngine.currentMusicId(channel) == id
+        && nxAudioEngine.ff7rMusicName(channel) == name;
+}
+bool music_waits(uint32_t id, const char *name) {
+    uint32_t top; std::string top_name;
+    return nxAudioEngine.ff7rPausedMusic(&top, &top_name) && top == id && top_name == name;
+}
+bool music_start(int channel, uint32_t id, const char *name, double fade = 0.0) {
+    if (!name[0]) return false;
+    NxAudioEngine::MusicOptions options;
+    options.matchName = true;
+    options.fadetime = fade;
+    if (!nxAudioEngine.playMusic(name, id, channel, options)) return false;
+    nxAudioEngine.setMusicLooping(!no_loop(id), channel);
+    return true;
+}
+// The area's track the state has paused behind its battle: pause it if it plays now, else start
+// it unheard. FFNx takes it up again when the game asks for it after the battle.
+void music_wait(const SceneState &s) {
+    if (music_waits(s.paused_id, s.paused_name)) return;
+    nxAudioEngine.ff7rForgetPausedMusic();
+    if (music_is(0, s.paused_id, s.paused_name)) {
+        nxAudioEngine.pauseMusic(0, 0.2, true);
+    } else {
+        const bool keep0 = s.music_playing && music_is(0, s.music_id, s.name[0]);
+        const bool keep1 = s.music1_playing && music_is(1, s.music1_id, s.name[1]);
+        const int channel = !keep0 ? 0 : !keep1 ? 1 : -1;
+        if (channel < 0 || !music_start(channel, s.paused_id, s.paused_name, 0.001)) return;
+        nxAudioEngine.pauseMusic(channel, 0.0, true);
+    }
+    ffnx_info("savestate: music %u (%s) waits for the battle's end\n", s.paused_id, s.paused_name);
+}
 
 int scene_save(void *, ff7_ss_writer put, void *buf) {
     SceneState s{ nxAudioEngine.currentMusicId(0), nxAudioEngine.isMusicPlaying(0) ? 1u : 0u, ff7_ss_driver_mode(),
                   nxAudioEngine.currentMusicId(1), nxAudioEngine.isMusicPlaying(1) ? 1u : 0u };
+    for (int c = 0; c < 2; c++)
+        if (nxAudioEngine.isMusicPlaying(c)) std::snprintf(s.name[c], sizeof s.name[c], "%s", nxAudioEngine.ff7rMusicName(c).c_str());
+    std::string paused;
+    if (nxAudioEngine.ff7rPausedMusic(&s.paused_id, &paused)) {
+        s.paused = 1;
+        std::snprintf(s.paused_name, sizeof s.paused_name, "%s", paused.c_str());
+    }
     return put(buf, &s, sizeof s);
 }
 void scene_restore(void *, const void *data, size_t n) {
     g_scene_have = n >= offsetof(SceneState, music1_id);
-    g_scene_have_ch1 = n >= sizeof(SceneState);
+    g_scene_have_ch1 = n >= offsetof(SceneState, paused_id);
+    g_scene_have_names = n >= sizeof(SceneState);
     g_scene_loaded = SceneState{};
     if (g_scene_have) std::memcpy(&g_scene_loaded, data, std::min(n, sizeof g_scene_loaded));
+    for (char *name : { g_scene_loaded.name[0], g_scene_loaded.name[1], g_scene_loaded.paused_name }) name[63] = 0;
 }
 void scene_after_load(void *) {
     // the mode the state was saved in: FFNx's cached mode only catches up next frame
     const int mode = g_scene_have ? g_scene_loaded.mode : ff7_ss_driver_mode();
     if (g_scene_have) {
         const SceneState &s = g_scene_loaded;
+        // with names, the same track is the same file; without, the same number
+        auto plays = [&](int channel, uint32_t id) {
+            return g_scene_have_names && s.name[channel][0] ? music_is(channel, id, s.name[channel])
+                : nxAudioEngine.isMusicPlaying(channel) && nxAudioEngine.currentMusicId(channel) == id;
+        };
+        if (g_scene_have_names && s.paused) music_wait(s);
         const uint32_t was = nxAudioEngine.currentMusicId(0);
-        if (s.music_playing && (was != s.music_id || !nxAudioEngine.isMusicPlaying(0))) {
-            ff7_play_midi(s.music_id);
+        if (s.music_playing && !plays(0, s.music_id)) {
+            if (!music_start(0, s.music_id, s.name[0])) ff7_play_midi(s.music_id);
             ffnx_info("savestate: music %u -> %u\n", was, s.music_id);
         } else if (!s.music_playing && nxAudioEngine.isMusicPlaying(0)) {
             stop_music_for_channel(0);
@@ -221,19 +276,23 @@ void scene_after_load(void *) {
         }
         if (g_scene_have_ch1) {
             const uint32_t was1 = nxAudioEngine.currentMusicId(1);
-            if (s.music1_playing && (was1 != s.music1_id || !nxAudioEngine.isMusicPlaying(1))) {
-                // as the game starts it: on channel 1, and in a battle as battle music
-                next_music_channel = 1;
-                next_music_is_battle = mode == MODE_BATTLE;
-                ff7_play_midi(s.music1_id);
-                next_music_is_battle = false;
-                next_music_channel = 0;
+            if (s.music1_playing && !plays(1, s.music1_id)) {
+                if (!music_start(1, s.music1_id, s.name[1])) {
+                    // as the game starts it: on channel 1, and in a battle as battle music
+                    next_music_channel = 1;
+                    next_music_is_battle = mode == MODE_BATTLE;
+                    ff7_play_midi(s.music1_id);
+                    next_music_is_battle = false;
+                    next_music_channel = 0;
+                }
                 ffnx_info("savestate: music ch1 %u -> %u\n", was1, s.music1_id);
             } else if (!s.music1_playing && nxAudioEngine.isMusicPlaying(1)) {
                 stop_music_for_channel(1);
                 ffnx_info("savestate: music ch1 %u stopped\n", was1);
             }
         }
+        // a track the running game had paused behind its own battle is not this state's
+        if (g_scene_have_names && !(s.paused && music_waits(s.paused_id, s.paused_name))) nxAudioEngine.ff7rForgetPausedMusic();
         g_scene_have = false;
     }
     if (mode == MODE_FIELD) {          // ff7/field/enter.h, without the game's part
