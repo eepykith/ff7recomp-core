@@ -222,6 +222,7 @@ struct State {
     // options set by other mods' <Compatibility><Setting>s: mod, option name, the value's name
     struct SettingChange { const Mod *mod; std::string option, value; };
     std::vector<SettingChange> setting_changes;
+    std::map<std::string, std::string> ffnx_config;   // the mods' <FFNxConfig>: setting, value
 } g;
 
 void add_override(const std::string &key, int mod, const std::string &file, const ConditionalFolder *cond) {
@@ -1051,6 +1052,7 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
     g.map.clear();
     g.order_moves.clear();
     g.setting_changes.clear();
+    g.ffnx_config.clear();
     g.vars = RuntimeVars();
     g.cache = cache_dir ? cache_dir : "";
     if (!profile_path || !is_file(profile_path)) return 0;
@@ -1299,6 +1301,7 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
             std::fprintf(stderr, "[mods] %zu folder(s) of unpacked mods listed in %lld ms\n", g_dirs.size() - before, since_ms(t_ahead));
     }
 
+    std::map<std::string, int> set_by;     // g.ffnx_config's key -> the mod
     for (Pending &pm : pending) {
         OptionValues opts = pm.mod->info.values(pm.chosen);
         for (const auto &kv : ffnx) opts.emplace(kv.first, kv.second);   // a mod's own option wins
@@ -1327,6 +1330,18 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
         }
         if (mod.info.conditionals.empty() && mod.info.mod_folders.empty()) add_folder(mi, "");
         mod.hext_folders.push_back("");
+        // <FFNxConfig>: a setting's attributes are options that must all have that value.
+        for (size_t i = 0; i < mod.info.ffnx_config.size() && i < mod.info.ffnx_config_when.size(); i++) {
+            const auto &when = mod.info.ffnx_config_when[i];
+            if (!std::all_of(when.begin(), when.end(), [&](const auto &w) {
+                    auto o = opts.find(w.first);
+                    return o != opts.end() && std::to_string(o->second) == w.second; })) continue;
+            const std::string key = lower(mod.info.ffnx_config[i].first);
+            auto set = g.ffnx_config.find(key);
+            if (set == g.ffnx_config.end()) set_by[key] = mi;
+            else if (set_by[key] != mi) continue;            // a mod higher in the list has set it
+            g.ffnx_config[key] = mod.info.ffnx_config[i].second;
+        }
         for (const std::string &w : mod.info.windows_code)
             std::fprintf(stderr, "[mods] %s: %s -- Windows code, not supported on Android\n", mod.name.c_str(), w.c_str());
         std::fprintf(stderr, "[mods] %s \"%s\" %s: %d active folder(s) (%lld + %lld ms)\n", mod.name.c_str(), mod.info.name.c_str(),
@@ -1476,6 +1491,14 @@ extern "C" char *ff7_mods_conflicts_json(const char *profile_path) {
     char *out = (char *)std::malloc(j.size() + 1);
     if (out) std::memcpy(out, j.c_str(), j.size() + 1);
     return out;
+}
+
+extern "C" const char *ff7_mods_ffnx_config(const char *key, char *buf, unsigned n) {
+    std::lock_guard<std::mutex> lk(g.lock);
+    auto it = g.ffnx_config.find(lower(key));
+    if (it == g.ffnx_config.end() || it->second.size() >= n) return nullptr;
+    std::memcpy(buf, it->second.c_str(), it->second.size() + 1);
+    return buf;
 }
 
 extern "C" unsigned ff7_mods_count(void) {

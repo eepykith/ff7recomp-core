@@ -33,6 +33,9 @@ extern "C" {
 #include <algorithm>
 #include <cstddef>
 
+void ff7r_field_fade_get(uint32_t *color, uint32_t *field_id);   // field.cpp
+void ff7r_field_fade_set(uint32_t color, uint32_t field_id);
+
 void stop_music_for_channel(int channel);   // music.cpp
 extern bool next_music_channel;             // music.cpp: the channel ff7_play_midi plays on
 bool no_loop(uint32_t midi);                // music.cpp
@@ -196,6 +199,7 @@ struct SceneState {
     uint32_t music1_id; uint32_t music1_playing;
     uint32_t paused_id; uint32_t paused;
     char name[2][64]; char paused_name[64];
+    uint32_t fade_color, fade_field;   // the field's black overlay (field.cpp)
 };
 SceneState g_scene_loaded;
 bool g_scene_have, g_scene_have_ch1, g_scene_have_names;
@@ -245,12 +249,13 @@ int scene_save(void *, ff7_ss_writer put, void *buf) {
         s.paused = 1;
         std::snprintf(s.paused_name, sizeof s.paused_name, "%s", paused.c_str());
     }
+    ff7r_field_fade_get(&s.fade_color, &s.fade_field);
     return put(buf, &s, sizeof s);
 }
 void scene_restore(void *, const void *data, size_t n) {
     g_scene_have = n >= offsetof(SceneState, music1_id);
     g_scene_have_ch1 = n >= offsetof(SceneState, paused_id);
-    g_scene_have_names = n >= sizeof(SceneState);
+    g_scene_have_names = n >= offsetof(SceneState, fade_color);
     g_scene_loaded = SceneState{};
     if (g_scene_have) std::memcpy(&g_scene_loaded, data, std::min(n, sizeof g_scene_loaded));
     for (char *name : { g_scene_loaded.name[0], g_scene_loaded.name[1], g_scene_loaded.paused_name }) name[63] = 0;
@@ -293,6 +298,7 @@ void scene_after_load(void *) {
         }
         // a track the running game had paused behind its own battle is not this state's
         if (g_scene_have_names && !(s.paused && music_waits(s.paused_id, s.paused_name))) nxAudioEngine.ff7rForgetPausedMusic();
+        ff7r_field_fade_set(s.fade_color, s.fade_field);   // none in an older state
         g_scene_have = false;
     }
     if (mode == MODE_FIELD) {          // ff7/field/enter.h, without the game's part

@@ -51,6 +51,12 @@ char *ff7_mods_conflicts_json(const char *profile_path);
 /* Like ff7_mods_redirect, but the nth active mod's copy (0 = the winner, 1 = the one below, ...). */
 const char *ff7_mods_redirect_nth(const char *rel, unsigned nth, char *buf, unsigned n);
 
+/* A setting of FFNx.toml that an enabled mod asks for (mod.xml's <FFNxConfig>, which 7th Heaven
+ * writes into it at launch): copied into buf and returned, or NULL if no mod sets it. The mod
+ * highest in the list wins, as for files; a list's items are joined by ','. FFNx's read_cfg takes
+ * the music ones. */
+const char *ff7_mods_ffnx_config(const char *key, char *buf, unsigned n);
+
 /* Number of game paths the loaded mods replace (0 = no mods). */
 unsigned ff7_mods_count(void);
 
