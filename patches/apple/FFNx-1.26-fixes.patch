@@ -1,0 +1,515 @@
+diff --git a/misc/FFNx.lighting.vert b/misc/FFNx.lighting.vert
+--- a/misc/FFNx.lighting.vert
++++ b/misc/FFNx.lighting.vert
+@@ -134,8 +134,6 @@
+ 
+             color.rgb *= gameGlobalLightColor.w * lightAmbient;
+         }
+-
+-        if (color.a > 0.5) color.a = 0.5;
+     }
+ 
+     if (blendMode == 4.0) color.a = 1.0;
+diff --git a/misc/FFNx.vert b/misc/FFNx.vert
+--- a/misc/FFNx.vert
++++ b/misc/FFNx.vert
+@@ -130,8 +130,6 @@
+             vec3 lightAmbient = gameScriptedLightColor.rgb * (gameGlobalLightColor.rgb + light1Ambient + light2Ambient + light3Ambient);
+             color.rgb *= gameGlobalLightColor.w * lightAmbient;
+         }
+-
+-        if (color.a > 0.5) color.a = 0.5;
+     }
+ 
+     if (blendMode == 4.0) color.a = 1.0;
+diff --git a/src/audio.cpp b/src/audio.cpp
+--- a/src/audio.cpp
++++ b/src/audio.cpp
+@@ -91,6 +91,14 @@
+ 	}
+ }
+ 
++// FF7Recomp: the game's own song, for one a music mod lacks, has switched off or that can't be decoded here
++static bool ff7r_stock_song(char *out, const char *key)
++{
++	if (ff7r_stock_music_path.empty()) return false;
++	snprintf(out, MAX_PATH, "%s/%s/%s.ogg", basedir, ff7r_stock_music_path.c_str(), key);
++	return fileExists(out);
++}
++
+ bool NxAudioEngine::getFilenameFullPath(char *_out, const char* _key, NxAudioEngineLayer _type)
+ {
+ 	std::vector<std::string> extensions;
+@@ -139,7 +147,7 @@
+ 		}
+ 	}
+ 
+-	return false;
++	return _type == NxAudioEngineLayer::NXAUDIOENGINE_MUSIC && ff7r_stock_song(_out, _key);   // FF7Recomp
+ }
+ 
+ bool NxAudioEngine::fileExists(const char* filename)
+@@ -646,6 +654,14 @@
+ 				delete vgmstream;
+ 				music = nullptr;
+ 			}
++		}
++
++		// FF7Recomp
++		char stock[MAX_PATH];
++		if (music == nullptr && !useNameAsFullPath && ff7r_stock_song(stock, name) && strcmp(stock, filename)) {
++			SoLoud::VGMStream* vgmstream = new SoLoud::VGMStream();
++			if (vgmstream->load(stock) == SoLoud::SO_NO_ERROR) music = vgmstream;
++			else delete vgmstream;
+ 		}
+ 	}
+ 
+diff --git a/src/cfg.cpp b/src/cfg.cpp
+--- a/src/cfg.cpp
++++ b/src/cfg.cpp
+@@ -44,6 +44,7 @@
+ bool external_music_resume;
+ bool external_music_sync;
+ std::string external_music_path;
++std::string ff7r_stock_music_path;   // FF7Recomp: the game's own songs, for those a music mod lacks (audio.cpp)
+ std::vector<std::string> external_music_ext;
+ std::string he_bios_path;
+ std::string external_voice_path;
+@@ -187,6 +188,47 @@
+ 	return std::vector<std::string>(1, node.value_or(""));
+ }
+ 
++// FF7Recomp: the music settings an enabled mod asks for in its mod.xml (<FFNxConfig>, as 7th Heaven
++// applies them before the game starts). They are laid over FFNx.toml's here, so nothing has to be
++// put back when the mod is switched off. Without them FFNx looked for a soundtrack mod's songs in
++// the game's own folder and played the original ones.
++extern "C" const char *ff7_mods_ffnx_config(const char *key, char *buf, unsigned n);   // src/mods/mods.cpp
++
++static void ff7r_mod_music_cfg()
++{
++	char v[1024];
++	auto flag = [&](const char *key, bool &out) {
++		if (!ff7_mods_ffnx_config(key, v, sizeof v)) return;
++		if (!strcasecmp(v, "true") || !strcmp(v, "1")) out = true;
++		else if (!strcasecmp(v, "false") || !strcmp(v, "0")) out = false;
++	};
++	flag("use_external_music", use_external_music);
++	flag("external_music_resume", external_music_resume);
++	flag("external_music_sync", external_music_sync);
++	auto path = [&](const char *key, std::string &out) {     // within the game folder only
++		if (!ff7_mods_ffnx_config(key, v, sizeof v) || !*v) return;
++		std::string p(v);
++		std::replace(p.begin(), p.end(), '\\', '/');
++		while (p.size() > 1 && p.back() == '/') p.pop_back();
++		// FFNx joins it to the game folder's path in MAX_PATH buffers
++		if (p.size() <= 64 && p.front() != '/' && p.find("..") == std::string::npos && p.find(':') == std::string::npos) out = p;
++	};
++	path("external_music_path", external_music_path);
++	path("he_bios_path", he_bios_path);
++	if (ff7_mods_ffnx_config("external_music_ext", v, sizeof v))
++	{
++		external_music_ext.clear();                          // items separated by commas (mods.cpp)
++		for (std::string_view rest(v); !rest.empty(); )
++		{
++			const size_t comma = rest.find(',');
++			std::string ext(rest.substr(0, comma));
++			std::erase_if(ext, [](char c) { return strchr("[]\"' .\t", c) != nullptr; });
++			if (!ext.empty()) external_music_ext.push_back(ext);
++			rest = comma == std::string_view::npos ? std::string_view() : rest.substr(comma + 1);
++		}
++	}
++}
++
+ void read_cfg()
+ {
+ 	toml::parse_result config;
+@@ -225,6 +267,7 @@
+ 	external_music_path = config["external_music_path"].value_or("");
+ 	external_music_ext = get_string_or_array_of_strings(config["external_music_ext"]);
+ 	he_bios_path = config["he_bios_path"].value_or("");
++	ff7r_mod_music_cfg();   // FF7Recomp
+ 	external_voice_path = config["external_voice_path"].value_or("");
+ 	external_voice_ext = get_string_or_array_of_strings(config["external_voice_ext"]);
+ 	enable_voice_music_fade = config["enable_voice_music_fade"].value_or(false);
+diff --git a/src/cfg.h b/src/cfg.h
+--- a/src/cfg.h
++++ b/src/cfg.h
+@@ -65,6 +65,7 @@
+ extern bool external_music_resume;
+ extern bool external_music_sync;
+ extern std::string external_music_path;
++extern std::string ff7r_stock_music_path;   // FF7Recomp: the game's own songs
+ extern std::vector<std::string> external_music_ext;
+ extern std::string he_bios_path;
+ extern std::string external_voice_path;
+diff --git a/src/common.cpp b/src/common.cpp
+--- a/src/common.cpp
++++ b/src/common.cpp
+@@ -3266,7 +3266,8 @@
+ 				if (ffmpeg_video_volume < 0) ffmpeg_video_volume = 100;
+ 
+ 				use_external_music = true;
+-				if (external_music_path.empty()) external_music_path = "data/music_ogg";
++				ff7r_stock_music_path = "data/music_ogg";   // FF7Recomp
++				if (external_music_path.empty()) external_music_path = ff7r_stock_music_path;
+ 
+ 			}
+ 			else
+diff --git a/src/ff7/field/background.cpp b/src/ff7/field/background.cpp
+--- a/src/ff7/field/background.cpp
++++ b/src/ff7/field/background.cpp
+@@ -482,10 +482,12 @@
+     {
+         float half_width = 160;
+         auto camera_range = trigger_header->camera_range;
++        auto diagonal_camera_range = camera_range;
+ 
+         if (enable_uncrop || widescreen_enabled)
+         {
+             camera_range = widescreen.getCameraRange();
++            diagonal_camera_range = widescreen.getDiagonalCameraRange();
+         }
+ 
+         if(is_fieldmap_wide())
+@@ -497,22 +499,34 @@
+ 
+         if (trigger_header->field_14[0] == 1)
+         {
+-            float diff_top_bottom = camera_range.bottom - 120 - (camera_range.top + 120);
++            float diff_top_bottom = diagonal_camera_range.bottom - 120 - (diagonal_camera_range.top + 120);
+             float diff_right_left = camera_range.right - half_width - (camera_range.left + half_width);
+-            float temp_1 = -(diff_top_bottom * (camera_range.top + 120 - delta_position->y) + diff_right_left * (camera_range.left + half_width - delta_position->x));
++            float temp_1 = -(diff_top_bottom * (diagonal_camera_range.top + 120 - delta_position->y) + diff_right_left * (camera_range.left + half_width - delta_position->x));
+             float temp_square_value = (diff_top_bottom * diff_top_bottom + diff_right_left * diff_right_left) / 256.f;
+             delta_position->x = ((diff_right_left * temp_1 / temp_square_value) / 256.f) + camera_range.left + half_width;
+-            delta_position->y = ((diff_top_bottom * temp_1 / temp_square_value) / 256.f) + camera_range.top + 120;
++            delta_position->y = ((diff_top_bottom * temp_1 / temp_square_value) / 256.f) + diagonal_camera_range.top + 120;
+         }
+         if (trigger_header->field_14[0] == 2)
+         {
+-            float diff_bottom_top = camera_range.top + 120 - (camera_range.bottom - 120);
++            float diff_bottom_top = diagonal_camera_range.top + 120 - (diagonal_camera_range.bottom - 120);
+             float diff_right_left = camera_range.right - half_width - (camera_range.left + half_width);
+-            float temp_1 = -((diff_bottom_top) * (camera_range.bottom - 120 - delta_position->y) + diff_right_left * (camera_range.left + half_width - delta_position->x));
++            float temp_1 = -((diff_bottom_top) * (diagonal_camera_range.bottom - 120 - delta_position->y) + diff_right_left * (camera_range.left + half_width - delta_position->x));
+             float temp_square_value = (diff_bottom_top * diff_bottom_top + diff_right_left * diff_right_left) / 256.f;
+             delta_position->x = ((diff_right_left * temp_1 / temp_square_value) / 256.f) + camera_range.left + half_width;
+-            delta_position->y = ((diff_bottom_top * temp_1 / temp_square_value) / 256.f) + camera_range.bottom - 120;
++            delta_position->y = ((diff_bottom_top * temp_1 / temp_square_value) / 256.f) + diagonal_camera_range.bottom - 120;
+         }
++
++        // Trim the authored diagonal at the uncropped bounds without changing its slope.
++        if ((trigger_header->field_14[0] == 1 || trigger_header->field_14[0] == 2) &&
++            ((camera_range.top > diagonal_camera_range.top && delta_position->y < camera_range.top + 120) ||
++             (camera_range.bottom < diagonal_camera_range.bottom && delta_position->y > camera_range.bottom - 120)))
++        {
++            delta_position->y = std::clamp(delta_position->y, static_cast<float>(camera_range.top + 120), static_cast<float>(camera_range.bottom - 120));
++            float height = diagonal_camera_range.bottom - diagonal_camera_range.top - 240;
++            float fraction = trigger_header->field_14[0] == 1 ? (delta_position->y - diagonal_camera_range.top - 120) / height
++                                                              : (diagonal_camera_range.bottom - 120 - delta_position->y) / height;
++            delta_position->x = camera_range.left + half_width + fraction * (camera_range.right - camera_range.left - 2 * half_width);
++        }
+     }
+ 
+     void ff7_field_clip_with_camera_range(vector2<short>* point)
+@@ -802,8 +816,6 @@
+                         field_widescreen_width_clip_with_camera_range(&world_pos);
+                         *ff7_externals.scripted_world_initial_pos_x = -world_pos.x;
+                     }
+-                    if(is_fieldmap_uncropped())
+-                        field_uncropped_height_clip_with_camera_range(&world_pos);
+ 
+                     std::function<int(int, int, int, int)> field_get_interpolated_value = ff7_externals.modules_global_object->world_move_mode == 5 ?
+                         ff7_externals.field_get_linear_interpolated_value : ff7_externals.field_get_smooth_interpolated_value;
+@@ -859,8 +871,6 @@
+                 field_widescreen_width_clip_with_camera_range(&world_pos);
+                 *ff7_externals.field_curr_delta_world_pos_x = -world_pos.x;
+             }
+-            if(is_fieldmap_uncropped())
+-                field_uncropped_height_clip_with_camera_range(&world_pos);
+         }
+ 
+         if(is_position_valid(field_curr_delta_world_pos))
+diff --git a/src/ff7/field/kawai.cpp b/src/ff7/field/kawai.cpp
+--- a/src/ff7/field/kawai.cpp
++++ b/src/ff7/field/kawai.cpp
+@@ -38,6 +38,7 @@
+             kawai::State state;
+             kawai::Effect draw_effect;
+             std::array<kawai::Effect, 2> packet_effects{};
++            std::array<bool, 2> pending_final_packets{};
+             std::array<uint8_t, 32> params{};
+             size_t parameter_count = 0;
+             int opcode = -1;
+@@ -140,10 +141,12 @@
+                 model.state = {};
+                 model.draw_effect = {};
+                 model.packet_effects = {};
++                model.pending_final_packets = {};
+                 model.applied = false;
+             }
+             return false;
+         }
++        model.pending_final_packets = {};
+         model.opcode = opcode;
+         model.pending = true;
+         model.parameter_count = std::min(params.size(), model.params.size());
+@@ -167,6 +170,7 @@
+                 model.state = {};
+                 model.draw_effect = {};
+                 model.packet_effects = {};
++                model.pending_final_packets = {};
+                 model.pending = false;
+                 *result = -1;
+                 *complete = 1;
+@@ -199,6 +203,8 @@
+         *result = direct ? -1 : opcode;
+         *complete = !model.state.executing || direct ||
+             ((opcode == 6 || opcode == 8) && model.state.fade.finished);
++        if (opcode == 6 && model.state.executing && model.state.fade.finished && model.state.fade.interpolating)
++            model.pending_final_packets.fill(true);
+         if (opcode == 9 && model.state.executing &&
+             model.splash_frame++ % std::max(common_frame_multiplier, 1) != 0)
+             return true;
+@@ -216,12 +222,18 @@
+                 // PSX 0C initialization hides normal packets until its projected renderer executes.
+                 if (model.state.opcode == 0xC && !model.state.executing)
+                     effect.kind = kawai::Kind::hidden;
+-                // AMBNT and LIGHT write only the active PSX packet buffer, including the final fade value.
++                // AMBNT and LIGHT write only the active PSX packet buffer.
+                 if (model.state.opcode == 2 || model.state.opcode == 6)
+                     model.packet_effects[current_packet] = effect;
+                 else
+                     model.packet_effects.fill(effect);
+                 kawai::advance(model.state, frame_multiplier);
++            }
++            // Interpolating LIGHT fades settle each bank after their native callback stops.
++            if (model.pending_final_packets[current_packet])
++            {
++                model.packet_effects[current_packet] = model.state.effect;
++                model.pending_final_packets[current_packet] = false;
+             }
+             model.draw_effect = model.packet_effects[current_packet];
+             model.applied = false;
+diff --git a/src/ff7/field/kawai.h b/src/ff7/field/kawai.h
+--- a/src/ff7/field/kawai.h
++++ b/src/ff7/field/kawai.h
+@@ -68,6 +68,7 @@
+         std::array<int16_t, 4> value{};
+         std::array<int16_t, 4> target{};
+         std::array<int16_t, 4> step{};
++        bool interpolating = true;
+         bool finished = false;
+         int frame = 0;
+     };
+@@ -223,9 +224,10 @@
+                 state.fade.value[i] = read_s16(params, 2 + 2 * i);
+                 state.fade.target[i] = read_s16(params, 2 + 2 * channels + 2 * i);
+                 state.fade.step[i] = read_s16(params, 2 + 4 * channels + 2 * i);
+-                // PC LIGHT scripts can use positive steps toward negative targets.
+-                if (opcode == 6 && state.fade.target[i] < 0 && state.fade.step[i] > 0)
+-                    state.fade.step[i] = signed_word(-state.fade.step[i]);
++                // PSX snap transitions deliberately leave different colors in the packet banks.
++                if ((state.fade.value[i] < state.fade.target[i] && state.fade.step[i] <= 0) ||
++                    (state.fade.value[i] > state.fade.target[i] && state.fade.step[i] >= 0))
++                    state.fade.interpolating = false;
+             }
+             effect.flags = params[2 + 6 * channels];
+             update_fade_color(state);
+diff --git a/src/ff7/field/utils.h b/src/ff7/field/utils.h
+--- a/src/ff7/field/utils.h
++++ b/src/ff7/field/utils.h
+@@ -53,7 +53,7 @@
+ 
+     inline bool is_fieldmap_uncropped()
+     {
+-        return enable_uncrop && widescreen.getMode() != WM_DISABLED;
++        return enable_uncrop;
+     }
+ 
+     inline float field_get_linear_interpolated_value_float(float initial_value, float final_value, int n_steps, int step_idx)
+diff --git a/src/ff7/widescreen.cpp b/src/ff7/widescreen.cpp
+--- a/src/ff7/widescreen.cpp
++++ b/src/ff7/widescreen.cpp
+@@ -400,6 +400,32 @@
+     camera_range.right = field_triggers_header_ptr->camera_range.right;
+     camera_range.bottom = field_triggers_header_ptr->camera_range.bottom;
+     camera_range.top = field_triggers_header_ptr->camera_range.top;
++    if (enable_uncrop && *ff7_externals.field_layer1_tiles_num > 0)
++    {
++        const field_tile *tiles = *ff7_externals.field_layer1_tiles;
++        short background_top = tiles[0].y;
++        int background_bottom = tiles[0].y + 16;
++        for (uint32_t i = 1; i < *ff7_externals.field_layer1_tiles_num; ++i)
++        {
++            background_top = std::min(background_top, tiles[i].y);
++            background_bottom = std::max(background_bottom, tiles[i].y + 16);
++        }
++        // Normal graphics mode can store part of the static background in layer 2.
++        tiles = *ff7_externals.field_layer2_tiles;
++        for (uint32_t i = 0; i < *ff7_externals.field_layer2_tiles_num; ++i)
++            if (!tiles[i].use_fx_page && !tiles[i].anim_group)
++            {
++                background_top = std::min(background_top, tiles[i].y);
++                background_bottom = std::max(background_bottom, tiles[i].y + 16);
++            }
++        // Native camera ranges can include empty rows hidden by the cropped viewport.
++        if (background_top <= camera_range.bottom - 240)
++            camera_range.top = std::max(camera_range.top, background_top);
++        if (background_bottom >= camera_range.top + 240)
++            camera_range.bottom = static_cast<short>(std::min<int>(camera_range.bottom, background_bottom));
++    }
++    uncrop_camera_top_adjustment = camera_range.top - field_triggers_header_ptr->camera_range.top;
++    uncrop_camera_bottom_adjustment = field_triggers_header_ptr->camera_range.bottom - camera_range.bottom;
+     if(camera_range.right - camera_range.left >= game_width / 2 + abs(wide_viewport_x))
+         widescreen_mode = WM_EXTEND_WIDE;
+     else
+@@ -408,25 +434,35 @@
+     v_offset = 0;
+     is_reset_vertical_pos = false;
+     is_scripted_clip_enabled = true;
+-    is_scripted_vertical_clip_enabled = false;
++    is_scripted_vertical_clip_enabled = enable_uncrop;
+     movie_v_offset.clear();
+ 
+     auto pName = get_current_field_name();
+     if(pName == 0) return;
+ 
+     std::string _name(pName);
++    // Beginner's Hall deliberately scrolls outside the field for its model demonstrations.
++    is_scripted_clip_enabled = _name != "mds7_w2";
+     auto node = config[_name];
+     if(node)
+     {
+         if(auto leftNode = node["left"]) camera_range.left = leftNode.value_or(0);
+         if(auto rightNode = node["right"]) camera_range.right = rightNode.value_or(0);
+-        if(auto bottomNode = node["bottom"])camera_range.bottom = bottomNode.value_or(0);
+-        if(auto topNode = node["top"]) camera_range.top = topNode.value_or(0);
++        if(auto bottomNode = node["bottom"])
++        {
++            camera_range.bottom = bottomNode.value_or(0);
++            uncrop_camera_bottom_adjustment = 0;
++        }
++        if(auto topNode = node["top"])
++        {
++            camera_range.top = topNode.value_or(0);
++            uncrop_camera_top_adjustment = 0;
++        }
+         if(auto hOffsetNode = node["h_offset"]) h_offset = hOffsetNode.value_or(0);
+         if(auto vOffsetNode = node["v_offset"]) v_offset = vOffsetNode.value_or(0);
+         if(auto vResetVerticalPosNode = node["reset_vertical_pos"]) is_reset_vertical_pos = vResetVerticalPosNode.value_or(false);
+-        if(auto vScriptedClipNode = node["scripted_clip"]) is_scripted_clip_enabled = vScriptedClipNode.value_or(true);
+-        if(auto vScriptedVerticalClipNode = node["scripted_vertical_clip"]) is_scripted_vertical_clip_enabled = vScriptedVerticalClipNode.value_or(false);
++        if(auto vScriptedClipNode = node["scripted_clip"]) is_scripted_clip_enabled = vScriptedClipNode.value_or(is_scripted_clip_enabled);
++        if(auto vScriptedVerticalClipNode = node["scripted_vertical_clip"]) is_scripted_vertical_clip_enabled = vScriptedVerticalClipNode.value_or(enable_uncrop);
+ 
+         if(auto modeNode = node["mode"]) widescreen_mode = static_cast<WIDESCREEN_MODE>(modeNode.value_or(0));
+ 
+diff --git a/src/ff7/widescreen.h b/src/ff7/widescreen.h
+--- a/src/ff7/widescreen.h
++++ b/src/ff7/widescreen.h
+@@ -61,6 +61,7 @@
+     void initMovieParamsFromConfig(char *name);
+ 
+     const field_camera_range& getCameraRange();
++    field_camera_range getDiagonalCameraRange();
+     int getHorizontalOffset();
+     int getVerticalOffset();
+     bool isResetVerticalPos();
+@@ -83,6 +84,8 @@
+     toml::parse_result movie_config;
+ 
+     field_camera_range camera_range;
++    int uncrop_camera_top_adjustment = 0;
++    int uncrop_camera_bottom_adjustment = 0;
+     int h_offset = 0;
+     int v_offset = 0;
+     bool is_reset_vertical_pos = false;
+@@ -97,6 +100,14 @@
+ inline const field_camera_range& Widescreen::getCameraRange()
+ {
+     return camera_range;
++}
++
++inline field_camera_range Widescreen::getDiagonalCameraRange()
++{
++    auto range = camera_range;
++    range.top = static_cast<short>(range.top - uncrop_camera_top_adjustment);
++    range.bottom = static_cast<short>(range.bottom + uncrop_camera_bottom_adjustment);
++    return range;
+ }
+ 
+ inline int Widescreen::getHorizontalOffset()
+diff --git a/src/field.cpp b/src/field.cpp
+--- a/src/field.cpp
++++ b/src/field.cpp
+@@ -170,7 +170,10 @@
+ {
+ 	const uint16_t fade_type = ff7_externals.modules_global_object->fade_type;
+ 	const bool subtractive = fade_type == 2 || fade_type == 12 || (fade_type == 1 && !*field_system_fade);
+-	field_subtractive_fade_color = 0;
++	const uint16_t field_id = *common_externals.current_field_id;
++	const bool keep_black_overlay = fade_type == 0 && ff7_externals.modules_global_object->game_mode == FF7_MODE_FIELD &&
++		(field_subtractive_fade_color & 0xFFFFFF) == 0xFFFFFF;
++	if (!keep_black_overlay) field_subtractive_fade_color = 0;
+ 	const uint16_t result = field_fade_screen_original();
+ 
+ 	if (subtractive)
+@@ -179,13 +182,27 @@
+ 		// NFADE supplies the subtraction color directly and interpolates RGB, not opacity.
+ 		field_subtractive_fade_color = ff7_subtractive_fade_color(fade.fade_r, fade.fade_g, fade.fade_b,
+ 			fade_type == 12 ? 255 : static_cast<int16_t>(fade.fade_adjustment), fade_type != 12);
+-		field_subtractive_fade_field_id = *common_externals.current_field_id;
+-		// Keep native timing and state changes, but suppress both PC tinting paths.
+-		*field_final_fade_color = 0xFFFFFFFF;
++		field_subtractive_fade_field_id = field_id;
++		// Preserve the native black sentinel for an already-faded handoff.
++		*field_final_fade_color = (field_subtractive_fade_color & 0xFFFFFF) == 0xFFFFFF ? 0xFF000000 : 0xFFFFFFFF;
+ 		field_fade_draw_flags[0] = 0;
+ 	}
+ 
+ 	return result;
++}
++
++// FF7Recomp: the overlay now outlives its fade, so a save state carries it (savestate_ffnx.cpp);
++// a load without it would show the scene behind a black screen, or stay black over another one.
++void ff7r_field_fade_get(uint32_t *color, uint32_t *field_id)
++{
++	*color = field_subtractive_fade_color;
++	*field_id = field_subtractive_fade_field_id;
++}
++
++void ff7r_field_fade_set(uint32_t color, uint32_t field_id)
++{
++	field_subtractive_fade_color = color;
++	field_subtractive_fade_field_id = static_cast<uint16_t>(field_id);
+ }
+ 
+ static void field_draw_fade(ff7_game_obj* game_object)
+diff --git a/src/gl/gl.cpp b/src/gl/gl.cpp
+--- a/src/gl/gl.cpp
++++ b/src/gl/gl.cpp
+@@ -411,13 +411,14 @@
+ 
+ 	bool isLightingEnabledTexture = true;
+ 	bool framebufferColorKey = false;
++	bool isExternalTexture = false;
+ 
+ 	// If we're attaching a texture, and it is an external one, then use a better blending that considers the alpha channel
+ 	if (current_state.texture_set)
+ 	{
+ 		VOBJ(texture_set, texture_set, current_state.texture_set);
+ 
+-		if (VREF(texture_set, ogl.external)) newRenderer.isExternalTexture(true);
++		isExternalTexture = VREF(texture_set, ogl.external) != 0;
+ 
+ 		if (current_state.fb_texture)
+ 		{
+@@ -430,6 +431,7 @@
+ 			isLightingEnabledTexture = false;
+ 		}
+ 	}
++	newRenderer.isExternalTexture(isExternalTexture);
+ 
+ 	// OpenGL treats texture filtering as a per-texture parameter, we need it
+ 	// to be consistent with our global render state

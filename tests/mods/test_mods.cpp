@@ -399,6 +399,37 @@ int main(int argc, char **argv) {
         CHECK(has("shaders/FFNx.post.smooth.vk.frag"));
     }
 
+    {   // ---- <FFNxConfig>: the settings a soundtrack mod asks for
+        namespace fs = std::filesystem;
+        const std::string sd = dir + "/ffnxconfig";
+        const auto put = [&](const std::string &m, const std::string &xml) {
+            fs::create_directories(sd + "/mods/" + m + "/Music/vgmstream");
+            std::ofstream(sd + "/mods/" + m + "/Music/vgmstream/ob.ogg") << m;
+            std::ofstream(sd + "/mods/" + m + "/mod.xml") << "<ModInfo><Name>" + m + "</Name>" + xml + "</ModInfo>";
+        };
+        const auto load = [&](const std::string &mods) {
+            std::ofstream(sd + "/mods/profile.xml") << "<Profile Language=\"en\">" + mods + "</Profile>";
+            return ff7_mods_load((sd + "/mods/profile.xml").c_str(), cache.c_str());
+        };
+        const auto cfg = [](const char *k) { char b[64]; const char *r = ff7_mods_ffnx_config(k, b, sizeof b); return std::string(r ? r : "<none>"); };
+        put("arranged", "<ConfigOption><Type>List</Type><Default>1</Default><ID>Songs</ID><Option Value=\"0\" Name=\"Off\"/><Option Value=\"1\" Name=\"On\"/></ConfigOption>"
+            "<ModFolder Folder=\"Music\" ActiveWhen=\"Songs = 1\"/>"
+            "<FFNxConfig><use_external_music>true</use_external_music><external_music_path>music/vgmstream</external_music_path>"
+            "<external_music_ext><item>ogg</item><item>flac</item></external_music_ext>"
+            "<external_music_resume Songs=\"0\">false</external_music_resume><external_music_sync Nothing=\"0\">true</external_music_sync></FFNxConfig>");
+        put("other", "<ModFolder Folder=\"Music\"/><FFNxConfig><External_Music_Path>music/other</External_Music_Path><he_bios_path>psf/hebios.bin</he_bios_path></FFNxConfig>");
+        CHECK(load("<Mod Path=\"arranged\"/><Mod Path=\"other\"/>") == 0);
+        CHECK(cfg("use_external_music") == "true" && cfg("external_music_path") == "music/vgmstream" && cfg("external_music_ext") == "ogg,flac");
+        CHECK(cfg("he_bios_path") == "psf/hebios.bin");                                   // the lower mod's own
+        CHECK(cfg("external_music_resume") == "<none>" && cfg("external_music_sync") == "<none>");   // conditions that don't hold
+        CHECK(redirect("music/vgmstream/ob.ogg") == "arranged");
+        CHECK(load("<Mod Path=\"other\"/><Mod Path=\"arranged\"><Option ID=\"songs\" Value=\"0\"/></Mod>") == 0);
+        CHECK(cfg("EXTERNAL_MUSIC_PATH") == "music/other" && cfg("external_music_resume") == "false");
+        char small[4];
+        CHECK(ff7_mods_ffnx_config("external_music_path", small, sizeof small) == nullptr);
+        CHECK(load("") == 0 && cfg("external_music_path") == "<none>");                   // mods off: FFNx.toml's again
+    }
+
     // ---- no profile: nothing redirected
     CHECK(ff7_mods_load((dir + "/missing.xml").c_str(), cache.c_str()) == 0);
     CHECK(ff7_mods_count() == 0 && redirect("data/field/raw.bin") == "<none>");
