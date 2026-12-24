@@ -81,12 +81,12 @@ namespace {
 constexpr int k_txt_items = 10, k_txt_weapons = 11, k_txt_armor = 12, k_txt_acc = 13,
               k_txt_materia = 14, k_txt_keys = 15;
 
-std::string ktext(int sec, unsigned i) {
+std::string ktext(int sec, unsigned i, int max = 40) {
     if ((uint32_t)sec >= kernel2_section_counter || !kernel2_sections[sec]) return "";
     const char *s = kernel2_sections[sec];
     const uint16_t *off = (const uint16_t *)s;
     if (i >= off[0] / 2u) return "";
-    return ff7_name(s + off[i], 40);
+    return ff7_name(s + off[i], max);
 }
 
 // An inventory or enemy item number: 0-127 items, 128-255 weapons, 256-287 armor, 288-319
@@ -186,7 +186,7 @@ void enemy_details(std::string &j, const uint8_t *r, uint32_t status_now) {
 // and the battle alert: every E.Skill materia the player has, equipped (with whose, and whether
 // that one is in the party) or in the stock, and the skills' names from the game's text.
 constexpr unsigned k_eskill_materia = 0x2C;
-constexpr int k_txt_magic = 9;
+constexpr int k_txt_magic = 9, k_txt_materia_help = 6;
 void eskill_json(std::string &j, const savemap *sm) {
     j += "\"esk\":{\"n\":[";
     for (int i = 0; i < 24; i++) { j += i ? ",\"" : "\""; j += ktext(k_txt_magic, 0x48 + i); j += "\""; }
@@ -209,10 +209,37 @@ void eskill_json(std::string &j, const savemap *sm) {
     j += "]},";
 }
 
+// What a materia is, by its type byte (kernel.bin section 9, +0x0D): the colour the menu draws it in.
+// 0 independent, 1 command, 2 support, 3 magic, 4 summon.
+int materia_kind(unsigned type) {
+    switch (type & 15) {
+    case 2: case 3: case 6: case 7: case 8: return 1;
+    case 5: return 2;
+    case 9: case 10: return 3;
+    case 11: case 12: return 4;
+    default: return 0;
+    }
+}
+
 // Equipped materia: name, AP, AP for the next level (kernel.bin section 9: four u16 level
 // thresholds in hundreds of AP, FFFF past the last level). nx -1: mastered; -2: no levels.
+// pv: the AP its level began at; s: its slot (0-7 weapon, 8-15 armor); k: materia_kind; sp: the
+// spells it teaches, [name, learned]; h: its description. ws / as: the weapon's and the armor's
+// slots (kernel.bin sections 6 and 7: 0 none, 1 and 5 single, 2 and 6 linked to the next one,
+// 3 and 7 to the one before; 1-3 are the slots where materia doesn't grow).
 void materia_json(std::string &j, const savemap_char &c) {
     const uint8_t *mdata = (const uint8_t *)(char *)ff7_externals.kernel_1to9_sections[8];
+    for (int k = 0; k < 2; k++) {
+        const uint8_t *sec = (const uint8_t *)(char *)ff7_externals.kernel_1to9_sections[k ? 6 : 5];
+        const unsigned id = (unsigned char)(k ? c.equipped_armor : c.equipped_weapon);
+        const uint8_t *slots = !sec || id >= (k ? 32u : 128u) ? nullptr : sec + (k ? 36 * id + 9 : 44 * id + 0x1C);
+        j += k ? ",\"as\":[" : ",\"ws\":[";
+        for (int s = 0; s < 8; s++) {
+            if (s) j += ",";
+            j += std::to_string(slots ? (unsigned)slots[s] : 0u);
+        }
+        j += "]";
+    }
     j += ",\"mat\":[";
     bool first = true;
     for (int s = 0; s < 16; s++) {
@@ -221,21 +248,36 @@ void materia_json(std::string &j, const savemap_char &c) {
         if (id == 0xFF || m == 0xFFFFFFFFu) continue;
         std::string name = ktext(k_txt_materia, id);
         if (name.empty()) continue;
-        long nx = -2;
+        long nx = -2, pv = 0;
         int lv = 1, levels = 1;
         if (mdata && id < 96) {
             const uint16_t *th = (const uint16_t *)(mdata + 0x14 * id);
             for (int k = 0; k < 4 && th[k] != 0xFFFF; k++) {
                 levels++;
-                if (ap >= th[k] * 100u) lv++;
+                if (ap >= th[k] * 100u) { lv++; pv = th[k] * 100L; }
                 else if (nx < 0) nx = th[k] * 100L;
             }
             if (levels > 1 && (nx < 0 || ap == 0xFFFFFF)) nx = -1;
         }
+        const uint8_t *md = mdata && id < 96 ? mdata + 0x14 * id : nullptr;
+        const int kind = md ? materia_kind(md[0x0D]) : 0;
+        j += (first ? "{\"n\":\"" : ",{\"n\":\"") + name;
         char b[160];
-        snprintf(b, sizeof b, "%s{\"n\":\"%s\",\"ap\":%u,\"nx\":%ld,\"lv\":%d,\"lvs\":%d,\"arm\":%d}", first ? "" : ",",
-                 name.c_str(), ap == 0xFFFFFF ? 0 : ap, nx, lv, levels, s >= 8 ? 1 : 0);
+        snprintf(b, sizeof b, "\",\"ap\":%u,\"nx\":%ld,\"lv\":%d,\"lvs\":%d,\"arm\":%d,\"s\":%d,\"k\":%d,\"pv\":%ld,\"sp\":[",
+                 ap == 0xFFFFFF ? 0 : ap, nx, lv, levels, s >= 8 ? 1 : 0, s, kind, pv);
         j += b;
+        // the six attribute bytes of a magic materia are its spells, one a level (0xFF: none then)
+        if (kind == 3) {
+            bool f = true;
+            for (int k = 0; k < 6; k++) {
+                if (md[0x0E + k] == 0xFF) continue;
+                const std::string sp = ktext(k_txt_magic, md[0x0E + k]);
+                if (sp.empty()) continue;
+                j += (f ? "[\"" : ",[\"") + sp + (k < lv ? "\",1]" : "\",0]");
+                f = false;
+            }
+        }
+        j += "],\"h\":\"" + ktext(k_txt_materia_help, id, 90) + "\"}";
         first = false;
     }
     j += "]";
