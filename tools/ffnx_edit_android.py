@@ -1978,6 +1978,31 @@ EDITS = [
      '        patch_code_dword((uint32_t)&common_externals.execute_opcode_table[WAIT], ffnx_guest_va(&opcode_script_WAIT));\n'
      '        patch_code_dword((uint32_t)&common_externals.execute_opcode_table[SETBYTE], ffnx_guest_va(&opcode_script_SETBYTE));   // FF7Recomp (#69)\n'
      '        patch_code_dword((uint32_t)&common_externals.execute_opcode_table[BGSCR], ffnx_guest_va(&opcode_script_BGSCR));       // FF7Recomp (#69)\n'),
+    # GitHub #154: facings compared with exact numbers, which the stick never gives (see the comment in the code)
+    # (after the divide line: patches/apple/FFNx.patch needs the lines above it as they are)
+    ('ff7/field/opcode.h',
+     '    short ff7_opcode_divide_get_bank_value(short bank, short address);\n',
+     '    short ff7_opcode_divide_get_bank_value(short bank, short address);\n'
+     '    char ff7_opcode_GETDIR_set_bank_value(short bank, short address, short value);   // FF7Recomp (#154)\n'),
+    ('ff7/field/opcode.cpp',
+     '    short ff7_opcode_multiply_get_bank_value(short bank, short address)\n',
+     '    // FF7Recomp (#154): the ice floes on the way to the Safety Bit (hyou5_2) ask which way Cloud faces and\n'
+     '    // compare it with exactly 0, 64 and 128; anything else jumps left. The D-pad only gives those (and the\n'
+     '    // corners between them), the stick any angle, so there the nearest of the four counts. A Gold Saucer\n'
+     '    // machine (games_1) wants exactly 64 the same way.\n'
+     '    char ff7_opcode_GETDIR_set_bank_value(short bank, short address, short value)\n'
+     '    {\n'
+     '        const char* f = get_current_field_name();\n'
+     '        if(f && (strncmp(f, "hyou5_2", 8) == 0 || strncmp(f, "games_1", 8) == 0))\n'
+     '            value = (short)((((value & 0xFF) + 32) & 0xC0));\n'
+     '        return ff7_externals.set_bank_value(bank, address, value);\n'
+     '    }\n'
+     '\n'
+     '    short ff7_opcode_multiply_get_bank_value(short bank, short address)\n'),
+    ('ff7/field/field.cpp',
+     '        replace_call_function(common_externals.execute_opcode_table[OFST] + 0x46, ff7_opcode_multiply_get_bank_value);\n',
+     '        replace_call_function(common_externals.execute_opcode_table[OFST] + 0x46, ff7_opcode_multiply_get_bank_value);\n'
+     '        replace_call_function(common_externals.execute_opcode_table[GETDIR] + 0x60, ff7_opcode_GETDIR_set_bank_value);   // FF7Recomp (#154)\n'),
     # GitHub #72: Settings > Controller > Always run (boosters.txt alwaysrun=on, read by
     # src/ffnx_port/boosters.cpp). The field's movement update sees the run button (0x40)
     # pressed while it is not held and released while it is: moving runs, holding run walks.
