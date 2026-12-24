@@ -241,6 +241,47 @@ void materia_json(std::string &j, const savemap_char &c) {
     j += "]";
 }
 
+// Places on the world map this game has been to: bits only that place's own scripts set (an item
+// taken, someone talked to), as byte * 8 + bit from the savemap's +0xBA4. Found in the field
+// scripts and checked against saves of a whole game (the Android port's NOTES.md, world map). The
+// app adds what the story's progress says and the places entered while it was looking.
+struct Been { const char *key; std::vector<uint16_t> bits; };
+const std::vector<Been> &been_table() {
+    static const std::vector<Been> t = {
+        {"bone", {539, 541, 1851, 8477, 8497, 8498}},
+        {"c5", {392}},
+        {"c6", {393}},
+        {"c7", {394}},
+        {"c8", {395}},
+        {"condor", {1444, 1432}},
+        {"corelv", {8459, 8460, 8461, 8471, 8479, 8488, 8489}},
+        {"farm", {388, 1009, 2560, 2566, 2784, 2785, 2786, 2787, 2788, 2789, 5159, 5322}},
+        {"forest", {8490, 8491, 8492, 8493, 8494, 8495, 8496}},
+        {"gongaga", {3077, 3078, 3079, 3080, 3081, 3082, 3083, 3084, 3106, 3110, 3708, 8839, 8842, 8865}},
+        {"icicle", {556, 562, 1040, 1041, 1042, 1043, 1044, 1045, 1046, 1047, 1073, 8202, 8203, 8205}},
+        {"kalm", {2945, 2946, 3074, 3075, 3076, 3096, 3101, 3147, 3148, 3149, 3150, 3151, 4984, 8840, 8871, 8873, 8875, 8876, 8879, 8888, 8889, 8890, 8891, 8892}},
+        {"nibel", {540, 1853, 1854, 1856, 1857, 1868, 2208, 2210, 2211, 2249, 2250, 2251, 2252, 2260, 2261, 6152, 6154, 6876, 8464, 8465, 8468, 8469, 8473, 8474, 8475, 8476}},
+        {"oldman", {391, 407, 561, 5155}},
+        {"sage", {414, 415, 5153, 5157, 5158}},
+        {"temple", {3888, 3889, 3890, 3891, 3892, 3893, 3894, 3895, 3912, 3913, 3914, 3915, 3916, 3917, 3918, 3919, 3921, 3922, 3924, 3925, 3926, 3927, 3960, 3961, 3962, 3963, 3964, 9088, 9089, 9090, 9091, 9092, 9093, 9094, 9095, 9096, 9097, 9098, 9099, 9100, 9102}},
+        {"water", {412}},
+        {"weapon", {408, 409, 2736, 5152, 5156}},
+        {"wutai", {469, 470, 471, 474, 475, 3560, 3561, 3562, 3563, 3564, 3565, 3566, 3569, 3570, 3571, 3572, 3573, 3574, 3575, 3576, 3577, 3578, 3579, 3580, 3605, 3606, 3607, 3710, 4945, 4946, 4947, 4948, 4949, 4950, 4951, 6790, 9280, 9281, 9282, 9283, 9284, 9285, 9286, 9287, 9288, 9289, 9290, 9291, 9292, 9304, 9305, 9306, 9307, 9308, 9309, 9310, 9311, 9314, 9315, 9316, 9317, 9318, 9321, 9323, 9329, 9331, 9440, 9441, 9442, 9443}},
+    };
+    return t;
+}
+void been_json(std::string &j, const uint8_t *vars) {
+    j += "\"been\":[";
+    bool first = true;
+    for (const Been &p : been_table())
+        for (uint16_t x : p.bits) if (vars[x >> 3] >> (x & 7) & 1) {
+            j += first ? "\"" : ",\""; j += p.key; j += "\"";
+            first = false;
+            break;
+        }
+    j += "],";
+}
+
 // Items, key items, counters, vehicles: the savemap (offsets checked against a mid-game save).
 void savemap_json(std::string &j, const savemap *sm, bool world) {
     const uint8_t *s = (const uint8_t *)sm;
@@ -267,6 +308,10 @@ void savemap_json(std::string &j, const savemap *sm, bool world) {
         first = false;
     }
     j += "],";
+    // The Key to the Ancients, by its number and not its name (that is in the game's language): 24 in
+    // every language's kernel2.bin, and the bit subin_1a's script sets with the message about it.
+    constexpr int k_key_ancients = 24;
+    j += s[0x0BE4 + k_key_ancients / 8] >> (k_key_ancients % 8) & 1 ? "\"akey\":1," : "\"akey\":0,";
     unsigned kills = 0;
     for (int c = 0; c < 9; c++) kills += sm->chars[c].num_kills;
     unsigned races = 0;
@@ -336,6 +381,7 @@ void savemap_json(std::string &j, const savemap *sm, bool world) {
     if (veh & 0x04) pos(0x0F6C, "bronco", 5);
     if (s[0x0C22] & 0x01) pos(0x0F64, "chocobo", 19);
     j += "],";
+    been_json(j, s + 0xBA4);
     const uint32_t lx = *(const uint32_t *)(s + 0x0F5C), lz = *(const uint32_t *)(s + 0x0F60);
     if (lx || lz) { snprintf(b, sizeof b, "\"wlead\":[%u,%u],", lx & 0x7FFFF, lz & 0x3FFFF); j += b; }
 }
@@ -366,6 +412,7 @@ extern "C" double ff7_booster_speed_x();
 extern "C" int ff7_booster_slow();
 extern "C" int ff7_booster_no_encounters();
 extern "C" int ff7_booster_battle;
+extern "C" int ff7_booster_auto;
 
 // The 2x button: 2x on, or back to normal speed. FFNx's own toggle switches the speed hack on
 // at its current speed, which is 1x unless the launcher's 2x option set a minimum.
@@ -468,9 +515,9 @@ std::string build_snapshot() {
     j.reserve(2048);
     char b[512];
     snprintf(b, sizeof b, "{\"ready\":1,\"mode\":\"%s\",\"loc\":\"%s\",\"gil\":%u,\"time\":%u,\"speed2x\":%d,"
-             "\"speed\":%d,\"speedx\":\"%g\",\"gm\":%d,\"slow\":%d,\"noenc\":%d,\"bplus\":%d,\"cine\":%d,\"party\":[",
+             "\"speed\":%d,\"speedx\":\"%g\",\"gm\":%d,\"slow\":%d,\"noenc\":%d,\"bplus\":%d,\"auto\":%d,\"cine\":%d,\"party\":[",
              mode_name(mode), loc, sm->gil, seconds, gamehacks.getCurrentSpeedhack() > 1.0 ? 1 : 0,
-             ff7_booster_speed(), ff7_booster_speed_x(), gm_now, ff7_booster_slow(), ff7_booster_no_encounters(), ff7_booster_battle, cinematic(mode) ? 1 : 0);
+             ff7_booster_speed(), ff7_booster_speed_x(), gm_now, ff7_booster_slow(), ff7_booster_no_encounters(), ff7_booster_battle, ff7_booster_auto, cinematic(mode) ? 1 : 0);
     j += b;
     {
         char at[96];
@@ -485,7 +532,9 @@ std::string build_snapshot() {
     {
         if (mode == MODE_WORLDMAP && ff7_externals.world_player_pos_E04918) {
             const vector4<int> &p = *ff7_externals.world_player_pos_E04918;
-            snprintf(b, sizeof b, "\"wx\":%d,\"wz\":%d,", p.x, p.z);
+            // wt: which map (0 the surface, 2 under water, 3 the snowstorm)
+            const int wt = ff7_externals.world_map_type_E045E8 ? *ff7_externals.world_map_type_E045E8 : 0;
+            snprintf(b, sizeof b, "\"wx\":%d,\"wz\":%d,\"wt\":%d,", p.x, p.z, wt);
             j.insert(j.size() - std::strlen("\"party\":["), b);
         }
         const uint32_t *ws = (const uint32_t *)((const uint8_t *)sm + 0x0F5C);
@@ -620,7 +669,7 @@ std::string build_snapshot() {
 }  // namespace
 
 // Commands: 1 speed 1x/2x/3x, 2 save state (current slot), 3 load it, 4 random battles on/off,
-// 5 battle enhancement on/off, 6 slow motion off/0.5x/0.25x (boosters.cpp).
+// 5 battle enhancement on/off, 6 slow motion off/0.5x/0.25x, 7 auto battle on/off (boosters.cpp).
 extern "C" void ff7_platform_pad_frame(void) __attribute__((weak));   // FF7_IOS_PAD_FRAME
 extern "C" void ff7_companion_frame() {
     if (ff7_platform_pad_frame) ff7_platform_pad_frame();
@@ -634,7 +683,7 @@ extern "C" void ff7_companion_frame() {
     ff7_achievements_frame();
     int cmd = g_command.exchange(0);
     switch (cmd) {
-    case 1: case 4: case 5: case 6: ff7_boosters_command(cmd); break;
+    case 1: case 4: case 5: case 6: case 7: ff7_boosters_command(cmd); break;
     case 2: ff7_savestate_request(0, "current"); break;
     case 3: ff7_savestate_request(1, "current"); break;
     default: break;
