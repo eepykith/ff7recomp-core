@@ -189,6 +189,15 @@ int main() {
         Game m = fresh(1); m.deaf = true; run(m, 2); check(g_pad == PAD_OK, "(a press is held)"); ff7_booster_auto = 0; run(m, 1);
         check(g_pad == 0 && g.goal == G_NONE, "switched off mid-press it lets go");
     }
+    {
+        wr<uint8_t>(k_slot, 0);
+        bool drawn = true, own = true;
+        for (int s : { -1, 0, 1, 2, 3, 4, 5, 6, 7, 0x18 }) { st(s); drawn &= !ff7_bm_undrawn_window(); }
+        for (int s : { 0x13, 0x1A, 0x1B }) { st(s); own &= ff7_bm_undrawn_window() != 0; }
+        check(drawn, "nobody choosing, the commands, targets and lists can do without the game's windows");
+        check(own, "the reels and a manipulated enemy's attacks need the game's own");
+        wr<uint8_t>(k_slot, 3); check(!ff7_bm_undrawn_window(), "not with nobody's turn"); st(-1);
+    }
     printf(g_failed ? "%d failed\n" : "all passed\n", g_failed);
     return g_failed != 0;
 }

@@ -73,6 +73,15 @@ int64_t now_ms() {
 
 extern "C" void ff7_companion_battle_menu_shown() { g_bm_seen_ms.store(now_ms()); }
 
+// An app that draws the battle menu and the party's status itself, on the game's own screen, says
+// so once: the windows then stay off until it takes that back, at the very next frame either way.
+// The one exception is someone choosing in a window the app has no page for (the slot reels, a
+// W- command's second pick): the game's own have to show for that, and the player isn't kept
+// waiting for them.
+extern "C" int ff7_bm_undrawn_window();            // battle_menu.cpp
+std::atomic<bool> g_app_hides{ false };
+extern "C" void ff7_companion_hide_battle_windows(int on) { g_app_hides.store(on != 0); }
+
 
 // ---- the game's pictures as the mods replace them (Settings > Screen > Game pictures, #79) ----
 // CompanionView asks off the UI thread: where a mod's texture for a game picture is (FFNx's
@@ -285,7 +294,8 @@ void ffnx_companion_frame_begin() {
     g_wide = g_force_whole || g_wide_hold > 0;
     g_wide_seen = false;
     g_drop = false;
-    g_hiding = !g_active && m && m->driver_mode == MODE_BATTLE && now_ms() - g_bm_seen_ms.load() < 500;
+    g_hiding = !g_active && m && m->driver_mode == MODE_BATTLE &&
+               (now_ms() - g_bm_seen_ms.load() < 500 || (g_app_hides.load() && !ff7_bm_undrawn_window()));
     if (g_hiding) {
         if (!bgfx::isValid(g_drop_fb)) g_drop_fb = bgfx::createFrameBuffer(8, 8, bgfx::TextureFormat::BGRA8);
         bgfx::setViewFrameBuffer(k_view_drop, g_drop_fb);

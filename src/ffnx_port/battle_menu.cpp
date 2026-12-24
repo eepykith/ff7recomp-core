@@ -370,6 +370,14 @@ extern "C" void ff7_bm_tap(int kind, int a, int b) {
     g_tap_new = true;
 }
 
+// Someone is choosing in a window the snapshot has no list for (the slot reels, a W- command's
+// second pick, a manipulated enemy's attacks): only the game's own shows it (companion_render.cpp).
+extern "C" int ff7_bm_undrawn_window() {
+    uint32_t block;
+    const int st = rd<int16_t>(k_state);
+    return st > 3 && rd<uint8_t>(k_slot) < 3 && !list_block(st, &block);
+}
+
 // The menu for the panels' snapshot (companion.cpp): "bm":{...}, or nothing outside a menu.
 std::string ff7_bm_json() {
     struct game_mode *m = getmode_cached();
