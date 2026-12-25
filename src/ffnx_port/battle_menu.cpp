@@ -38,14 +38,19 @@ extern "C" {
 //             0xDC3C84 is the action's target flags: 8 L1 / R1 switch one / all, 0x10 the hand
 //             keeps to its side, 0x40 it stays where it is. (As FF7Recomp for Android sets the
 //             hand for its D-pad.)
+//   the other windows: 0x1A Cait Sith's slots and 0x1B Tifa's reels (opened by the Limit command,
+//             0x6D9721), 0x13 a manipulated enemy's attacks (0x6D8DC6; k_slot keeps the last member)
 //   0x7C2AD0  16 bytes, the members whose ATB is full in the order they get the menu (0xFF ends),
 //             the one choosing first. Triangle (0x6DB1DB) moves the first to the end (0x43758A:
 //             0x437481 takes it out, 0x437420 adds it back) and closes the menu; the next one in
 //             line gets it (0x6D8D72).
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include "common.h"
 #include "globals.h"
@@ -56,6 +61,7 @@ extern "C" {
 extern char *kernel2_sections[20];
 extern uint32_t kernel2_section_counter;
 extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // src/android
+extern "C" { int ff7_booster_auto = 0; }   // auto battle on (boosters.cpp switches it; off at each start)
 
 namespace {
 
@@ -112,6 +118,18 @@ unsigned attack_elements(unsigned attack) {
     return rd<uint16_t>((uint32_t)(uintptr_t)(sec + 28 * attack + 0x18));
 }
 
+// A Limit of the open list the character has learned. The record lists every Limit of the current
+// level; the game shows only the learned ones (the character's learned_limit_break: 3 bits a
+// level, the level's Limits in order).
+bool limit_learned(int slot, int i) {
+    if (!ff7_externals.savemap) return true;
+    const unsigned id = (unsigned char)ff7_externals.savemap->party_members[slot];
+    if (id >= 9) return true;
+    const savemap_char &c = ff7_externals.savemap->chars[id];
+    const unsigned learned = c.learned_limit_break, lvl = (unsigned char)c.current_limit_level;
+    return lvl < 1 || lvl > 4 || i > 2 || (learned & (1u << ((lvl - 1) * 3 + i)));
+}
+
 void esc_append(std::string &j, const std::string &s) { j += '"'; j += s; j += '"'; }
 
 struct Cursor { uint32_t col, row, cols, shown, top; };
@@ -145,7 +163,8 @@ constexpr int k_hold = 4, k_gap = 7, k_gap_moved = 2, k_max_steps = 90;   // ~16
 // for about 4 seconds.
 constexpr int k_settle = 20, k_final_tries = 12;
 
-enum Goal { G_NONE, G_CMD, G_CHANGE, G_DEFEND, G_LIST, G_TARGET, G_BACK, G_SWITCH = 8, G_CONFIRM = 9 };
+enum Goal { G_NONE, G_CMD, G_CHANGE, G_DEFEND, G_LIST, G_TARGET, G_BACK, G_SWITCH = 8, G_CONFIRM = 9,
+            G_REEL = 100 };        // auto battle's own: OK once
 struct Steer {
     Goal goal = G_NONE;
     int a = 0, b = 0;          // G_CMD: column, row; G_LIST: index; G_TARGET: actor
@@ -160,7 +179,16 @@ struct Steer {
     int toggles = 0;           // G_TARGET: R1 presses from all to one
     uint32_t sig = 0;          // the menu as it was when the held press began
     bool moved = false;        // the held press showed before its hold ran out
-} g;
+    bool by_auto = false;      // auto battle's move, not a tap
+} g;                           // game thread only
+
+// Taps come from the app's thread: the newest waits here until the game thread takes it.
+std::mutex g_tap_lock;
+Steer g_tap;
+bool g_tap_new;
+
+bool g_held;                   // a button of press() is down for the game
+int g_up = 1000;               // frames since it was let go
 
 // What each press of each direction did from each actor (-1: not tried yet), learned as the hand
 // moves and kept while the same actors can be chosen (the hand skips the others, so a fallen
@@ -193,9 +221,22 @@ uint32_t menu_sig() {
 }
 
 void press(unsigned short b, bool fin) {
-    ff7_platform_pad_inject(b); g.phase = 1; g.timer = k_hold; g.final_press = fin;
+    ff7_platform_pad_inject(b); g_held = true; g.phase = 1; g.timer = k_hold; g.final_press = fin;
     g.sig = menu_sig(); g.moved = false;
     if (fin) { g.fin_st = rd<int16_t>(k_state); g.fin_slot = rd<uint8_t>(k_slot); }
+}
+
+void release() {
+    ff7_platform_pad_inject(0); g_held = false; g_up = 0;
+}
+
+// A new goal takes over. One tapped while a button of the old one was down left that button held
+// for good: the hand ran by itself through the rest of the battle, the rewards screen and the
+// field. It is let go here, and the game sees it up before the next press.
+void set_goal(Steer s) {
+    if (g_held) { release(); s.phase = 2; s.timer = k_gap; }
+    else if (g_up < k_gap_moved) { s.phase = 2; s.timer = k_gap_moved - g_up + 1; }
+    g = s;
 }
 
 // Put a cursor block straight on a column and row: row is on screen (the commands), or
@@ -226,7 +267,95 @@ bool jump_cursor(int slot, uint32_t block, int col, int row, int list_row) {
     return true;
 }
 
+// ---- Auto battle ------------------------------------------------------------------------
+// While it is on, whoever's command menu opens attacks by itself: the menu's first command (Attack,
+// or what a materia put in its place) on an enemy; with the Limit gauge full the game has Limit
+// there, and the last learned one of the list is used. It sets the goals a tap sets, so it is the
+// game's own menu that is used. The player comes first: any button, stick or tap ends its move, it
+// waits k_auto_wait_ms after the last one, and it never touches a choice it didn't start.
+constexpr long long k_auto_wait_ms = 3000;
+constexpr int k_auto_delay = 6;                // frames between two of its moves: the windows open and close
+constexpr int k_auto_reel = 20;                // ... and between two reels
+std::atomic<long long> g_player_ms{ -1000000 };
+int g_auto_own = -1;                           // the party slot whose command it chose, until the turn is over
+bool g_auto_limit;                             // ... and that command was Limit
+int g_auto_timer, g_auto_closed;
+
+long long now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+bool player_busy() { return now_ms() - g_player_ms.load() < k_auto_wait_ms; }
+
+// Its move must not go on: switched off, the player took over, the battle ended, or the enemy it
+// was going to can't be chosen any more (it fell).
+bool auto_stop(bool battle) {
+    if (!ff7_booster_auto || !battle || player_busy()) return true;
+    return g.goal == G_TARGET && rd<int16_t>(k_state) == 0 && !(rd<uint16_t>(k_tgt_mask) >> g.a & 1u);
+}
+
+void auto_tick(bool battle) {
+    if (!ff7_booster_auto || !battle) { g_auto_own = -1; return; }
+    const int st = rd<int16_t>(k_state), slot = rd<uint8_t>(k_slot);
+    // nobody choosing; not at once, a window may close for a few frames before the next opens (the reels)
+    if (st < 0 || slot >= 3) { if (++g_auto_closed > 10) g_auto_own = -1; return; }
+    g_auto_closed = 0;
+    // a window its own choices never open (a manipulated enemy's attacks, a list): what follows is the player's
+    if (st >= 4 && st != 0x18 && st != 0x1A && st != 0x1B) g_auto_own = -1;
+    if (g.goal != G_NONE) return;
+    const bool commands = st >= 1 && st <= 3;  // the command menu (2, 3: the hand on Change, Defend)
+    if (commands) g_auto_own = -1;             // the turn is open again: what comes next is the player's until it chooses
+    if (player_busy()) { g_auto_timer = k_auto_delay; return; }
+    if (--g_auto_timer > 0) return;
+    g_auto_timer = k_auto_delay;
+    Steer s;
+    s.by_auto = true;
+    if (commands) {
+        const uint32_t cmds = k_rec + k_rec_stride * (uint32_t)slot + 0x4C;
+        int i = 0;
+        while (i < 16 && rd<uint8_t>(cmds + 6 * i) == 0xFF) i++;
+        if (i == 16) return;
+        g_auto_own = slot;
+        g_auto_limit = rd<uint8_t>(cmds + 6 * i) == 0x14;
+        s.goal = G_CMD; s.a = i / 4; s.b = i % 4;
+    } else if (g_auto_own != slot) {
+        return;                                // the player's own choice
+    } else if (st == 0x18) {
+        int last = -1;
+        for (int i = 0; i < 8; i++) {
+            const uint8_t l = rd<uint8_t>(k_rec + k_rec_stride * (uint32_t)slot + 0xAC + i);
+            if (l == 0x7F || l == 0xFF) break;
+            if (limit_learned(slot, i)) last = i;
+        }
+        if (last < 0) return;
+        s.goal = G_LIST; s.a = last; s.state = st;
+    } else if (st == 0 && g_auto_limit) {
+        s.goal = G_CONFIRM;                    // where the game aims it (Healing Wind: the party)
+    } else if (st == 0) {
+        const unsigned mode = rd<uint8_t>(k_tgt_mode), mask = rd<uint16_t>(k_tgt_mask);
+        if (mode & 4) {                        // several at once: only when they are the enemies
+            if ((mode & 3) != 2) return;
+            s.goal = G_CONFIRM;
+        } else {
+            const int cur = rd<uint8_t>(k_tgt_actor);
+            s.goal = G_TARGET; s.a = -1;
+            if (cur >= 4 && cur < 10 && (mask >> cur & 1u)) s.a = cur;
+            for (int a = 4; a < 10 && s.a < 0; a++) if (mask >> a & 1u) s.a = a;
+            if (s.a < 0) return;               // no enemy to choose: never the party's own side
+        }
+    } else if (st == 0x1A || st == 0x1B) {     // Cait Sith's slots, Tifa's reels: OK stops each
+        g_auto_timer = k_auto_reel;
+        s.goal = G_REEL;
+    } else {
+        return;                                // no other window comes from its choices
+    }
+    set_goal(s);
+}
+
 }  // namespace
+
+// The player pressed something: a button or the stick (the app's pad source), or a tap on the
+// panel's battle menu. Any thread.
+extern "C" void ff7_bm_player_input() { g_player_ms.store(now_ms()); }
 
 // From CompanionView (any thread): kind 1 command (a column, b row), 2 Change, 3 Defend,
 // 4 list entry (a index, b the window it was tapped in), 5 target (a actor), 6 Back,
@@ -235,7 +364,18 @@ bool jump_cursor(int slot, uint32_t block, int col, int row, int list_row) {
 extern "C" void ff7_bm_tap(int kind, int a, int b) {
     Steer s;
     s.goal = (Goal)kind; s.a = a; s.b = b; s.state = b;
-    g = s;
+    ff7_bm_player_input();
+    std::lock_guard<std::mutex> lk(g_tap_lock);
+    g_tap = s;
+    g_tap_new = true;
+}
+
+// Someone is choosing in a window the snapshot has no list for (the slot reels, a W- command's
+// second pick, a manipulated enemy's attacks): only the game's own shows it (companion_render.cpp).
+extern "C" int ff7_bm_undrawn_window() {
+    uint32_t block;
+    const int st = rd<int16_t>(k_state);
+    return st > 3 && rd<uint8_t>(k_slot) < 3 && !list_block(st, &block);
 }
 
 // The menu for the panels' snapshot (companion.cpp): "bm":{...}, or nothing outside a menu.
@@ -307,22 +447,11 @@ std::string ff7_bm_json() {
                 entry(i > 0, id == 0xFFFF ? "" : item_name(id), cnt, id == 0xFFFF || (rd<uint8_t>(e + 4) & 2), 0);
             }
         } else if (st == 0x18) {              // Limit
-            // The record lists every Limit of the current level; the game shows only the learned
-            // ones (the character's learned_limit_break: 3 bits a level, the level's Limits in
-            // order). An unlearned one stays as a blank, so the indexes still match the game's list.
-            unsigned learned = 0xFFFF, lvl = 0;
-            if (ff7_externals.savemap) {
-                const unsigned id = (unsigned char)ff7_externals.savemap->party_members[slot];
-                if (id < 9) {
-                    const savemap_char &c = ff7_externals.savemap->chars[id];
-                    learned = c.learned_limit_break;
-                    lvl = (unsigned char)c.current_limit_level;
-                }
-            }
+            // An unlearned one stays as a blank, so the indexes still match the game's list.
             for (int i = 0; i < 8; i++) {
                 const uint8_t l = rd<uint8_t>(rec + 0xAC + i);
                 if (l == 0x7F || l == 0xFF) break;
-                const bool known = lvl < 1 || lvl > 4 || i > 2 || (learned & (1u << ((lvl - 1) * 3 + i)));
+                const bool known = limit_learned(slot, i);
                 entry(i > 0, known ? limit_name(0x80u + l) : "", "", !known, 0);
             }
         } else {                              // Magic, Summon, E.Skill: fixed places
@@ -346,7 +475,7 @@ std::string ff7_bm_json() {
                  rd<uint16_t>(k_tgt_mask), rd<uint16_t>(k_tgt_flags));
         j += b;
     }
-    if (g.goal != G_NONE) j += ",\"busy\":1";
+    if (g.goal != G_NONE && !g.by_auto) j += ",\"busy\":1";
     return j + "},";
 }
 
@@ -362,15 +491,24 @@ unsigned ff7_bm_target_mask() {
 // Once per frame on the game thread (companion.cpp): one step toward the tapped goal.
 extern "C" void ff7_bm_tick() {
     Steer &s = g;
+    if (g_up < 1000) ++g_up;
     {
         struct game_mode *bm = getmode_cached();
-        if (g_hand.used && (!bm || bm->driver_mode != MODE_BATTLE)) g_hand.clear();   // a new battle, a new layout
+        const bool battle = bm && bm->driver_mode == MODE_BATTLE;
+        if (g_hand.used && !battle) g_hand.clear();   // a new battle, a new layout
+        {
+            std::lock_guard<std::mutex> lk(g_tap_lock);
+            if (g_tap_new) { g_tap_new = false; set_goal(g_tap); g_auto_own = -1; }   // the turn is the player's now
+        }
+        if (s.goal != G_NONE && !s.by_auto) ff7_bm_player_input();   // the 3 s count from when a tap is done
+        else if (s.goal != G_NONE && auto_stop(battle)) set_goal(Steer{});
+        auto_tick(battle);
     }
     if (s.goal == G_NONE) return;
     if (s.phase == 1) {                       // holding a button
         s.moved = menu_sig() != s.sig;
         if (--s.timer > 0 && !s.moved) return;
-        ff7_platform_pad_inject(0);
+        release();
         if (s.final_press) { s.phase = 3; s.timer = k_settle; return; }
         s.phase = 2; s.timer = s.moved ? k_gap_moved : k_gap;
         return;
@@ -446,6 +584,10 @@ extern "C" void ff7_bm_tick() {
         press(PAD_OK, true);
         return;
     }
+    case G_REEL:
+        if (s.steps > 1) { s.goal = G_NONE; return; }
+        press(PAD_OK, false);
+        return;
     case G_CHANGE: case G_DEFEND: {
         const int want = s.goal == G_CHANGE ? 2 : 3;
         if (st == want) { press(PAD_OK, true); return; }

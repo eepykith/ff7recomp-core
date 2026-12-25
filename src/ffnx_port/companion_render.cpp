@@ -24,6 +24,7 @@ extern "C" {
 #include <vector>
 #include <bx/math.h>
 #include <cstdio>
+#include <mutex>
 #include <unistd.h>
 #include <cstdlib>
 #include <cstring>
@@ -71,6 +72,15 @@ int64_t now_ms() {
 }  // namespace
 
 extern "C" void ff7_companion_battle_menu_shown() { g_bm_seen_ms.store(now_ms()); }
+
+// An app that draws the battle menu and the party's status itself, on the game's own screen, says
+// so once: the windows then stay off until it takes that back, at the very next frame either way.
+// The one exception is someone choosing in a window the app has no page for (the slot reels, a
+// W- command's second pick): the game's own have to show for that, and the player isn't kept
+// waiting for them.
+extern "C" int ff7_bm_undrawn_window();            // battle_menu.cpp
+std::atomic<bool> g_app_hides{ false };
+extern "C" void ff7_companion_hide_battle_windows(int on) { g_app_hides.store(on != 0); }
 
 
 // ---- the game's pictures as the mods replace them (Settings > Screen > Game pictures, #79) ----
@@ -284,7 +294,8 @@ void ffnx_companion_frame_begin() {
     g_wide = g_force_whole || g_wide_hold > 0;
     g_wide_seen = false;
     g_drop = false;
-    g_hiding = !g_active && m && m->driver_mode == MODE_BATTLE && now_ms() - g_bm_seen_ms.load() < 500;
+    g_hiding = !g_active && m && m->driver_mode == MODE_BATTLE &&
+               (now_ms() - g_bm_seen_ms.load() < 500 || (g_app_hides.load() && !ff7_bm_undrawn_window()));
     if (g_hiding) {
         if (!bgfx::isValid(g_drop_fb)) g_drop_fb = bgfx::createFrameBuffer(8, 8, bgfx::TextureFormat::BGRA8);
         bgfx::setViewFrameBuffer(k_view_drop, g_drop_fb);
@@ -362,18 +373,26 @@ struct Steer {
 unsigned short g_press_once;           // a lone button press (Back), outside the steering
 int g_press_timer;
 
+std::mutex g_tap_lock;                 // a tap comes from the app's thread and waits here for the game's
+Steer g_tap;
+bool g_tap_new, g_back_new;
+bool g_held;                           // a button of press() is down for the game
+
 void press(unsigned short b, bool final) {
     ff7_platform_pad_inject(b);
+    g_held = true;
     g_steer.phase = 1; g_steer.timer = k_hold; g_steer.final_press = final;
 }
 }  // namespace
 
 // A tap on the bottom screen's battle windows (game 2D coordinates), or Back.
 extern "C" void ff7_companion_battle_tap(float x, float y) {
-    g_steer = Steer{};
-    g_steer.on = true; g_steer.tx = x; g_steer.ty = y;
+    std::lock_guard<std::mutex> lk(g_tap_lock);
+    g_tap = Steer{};
+    g_tap.on = true; g_tap.tx = x; g_tap.ty = y;
+    g_tap_new = true;
 }
-extern "C" void ff7_companion_battle_back() { g_steer = Steer{}; g_press_once = PAD_CANCEL; g_press_timer = 0; }
+extern "C" void ff7_companion_battle_back() { std::lock_guard<std::mutex> lk(g_tap_lock); g_tap_new = false; g_back_new = true; }
 
 extern "C" void ff7_companion_battle_tick() {
     // FF7_INPUT_TRACE=1: the game's input state each frame while it changes (debugging)
@@ -388,6 +407,19 @@ extern "C" void ff7_companion_battle_tick() {
                          (unsigned long long)g_frame, now[0], now[1], now[2], now[3], now[4], now[5], now[6]);
         std::memcpy(last, now, sizeof now);
     }
+    {
+        std::lock_guard<std::mutex> lk(g_tap_lock);
+        if (g_back_new || g_tap_new) {
+            // it takes over from the tap before: let go of that one's button, which nobody would
+            // any more, and let the game see it up before the next press (as in battle_menu.cpp)
+            const bool held = g_held;
+            if (held) { ff7_platform_pad_inject(0); g_held = false; }
+            g_steer = g_tap_new ? g_tap : Steer{};
+            if (held && g_steer.on) { g_steer.phase = 2; g_steer.timer = k_gap; }
+            if (g_back_new) { g_press_once = PAD_CANCEL; g_press_timer = held ? -k_gap : 0; }
+            g_tap_new = g_back_new = false;
+        }
+    }
     if (g_press_once) {                // Back: hold, then let go
         if (g_press_timer == 0) ff7_platform_pad_inject(g_press_once);
         if (++g_press_timer > k_hold) { ff7_platform_pad_inject(0); g_press_once = 0; }
@@ -398,6 +430,7 @@ extern "C" void ff7_companion_battle_tick() {
     if (s.phase == 1) {                // holding a button
         if (--s.timer > 0) return;
         ff7_platform_pad_inject(0);
+        g_held = false;
         if (s.final_press) { s.on = false; return; }
         s.phase = 2; s.timer = k_gap;
         return;

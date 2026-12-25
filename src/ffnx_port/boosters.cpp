@@ -4,7 +4,8 @@ extern "C" {
 }
 // boosters.cpp - game boosters (docs/ROADMAP.md M8), as in the console re-releases: speed
 // 1x / 2x / 3x, random battles off, battle enhancement (party HP and MP kept full, Limit gauge
-// full). Set from the bottom screen's deck (companion.cpp commands 1, 4, 5), FFNx's L3 shortcut
+// full), auto battle (battle_menu.cpp plays it; off at each start). Set from the bottom screen's
+// deck (companion.cpp commands 1, 4, 5, 7), FFNx's L3 shortcut
 // mode (R1/L1 speed, Circle battles, Cross battle enhancement) and the launcher's defaults
 // (files/boosters.txt, read once at the first frame). The top-screen icons are an Android view
 // (GameActivity) fed by the companion snapshot.
@@ -107,6 +108,49 @@ void install_battle_setup_hook() {
     else std::fprintf(stderr, "[battle] set-up code changed (a mod?): a held clock is not released\n");
 }
 
+// Movies the field scripts ask for by number: 0-0x13 are the same on every disc, 0x14 and up are
+// looked up in the current disc's own list (savemap +0xEA4; 34, 41 and 10 movies), with no check. A
+// save whose disc is ahead of its story (seen: disc 3 at the rocket's launch in Cid's flashback,
+// story moment 538; the PC game crashes on it too) reads past the end of disc 3's list, or plays
+// another disc's movie. The call that opens a field movie (0x40B308 -> 0x40ADB0(0, movie)) puts the
+// disc right first, from the story moment (savemap +0xBA4). The discs change at about 674-677 and
+// 1620; near the changes the disc is only touched when the movie isn't on it at all. The save
+// written next has the right disc.
+constexpr uint32_t k_movie_call = 0x40B308, k_movie_callee = 0x40ADB0;
+constexpr uint32_t k_disc = 0xDC0BDC, k_moment = 0xDC08DC, k_field = 0xCC15D0;
+
+int movie_disc(int disc, int moment, int movie) {
+    static const int last[4] = { 0, 0x35, 0x3C, 0x1D };
+    if (movie < 0x14 || movie > 0x3C) return disc;   // on every disc, or on none
+    const auto has = [movie](int d) { return d >= 1 && d <= 3 && movie <= last[d]; };
+    const int story = moment < 664 ? 1 : moment >= 700 && moment < 1600 ? 2 : moment >= 1999 ? 3 : 0;
+    if (story && has(story)) return story;
+    if (has(disc)) return disc;
+    const int beside = moment < 700 ? 1 : 2;         // beside a change of discs
+    return has(beside) ? beside : 2;                 // disc 2's list is the longest
+}
+
+int field_movie_hook(int a, int movie) {
+    uint8_t &disc = *reinterpret_cast<uint8_t *>(G2H((k_disc)));
+    const int moment = *reinterpret_cast<const uint16_t *>(G2H((k_moment)));
+    const int field = *reinterpret_cast<const uint16_t *>(G2H((k_field)));
+    const int right = movie_disc(disc, moment, movie);
+    // blackbg3 and blackbg7 are the developers' rooms: they choose a disc themselves, whatever the story
+    if (right != disc && field != 95 && field != 99) {
+        std::fprintf(stderr, "[movies] movie 0x%02X at story moment %d: the save says disc %d, set to disc %d\n", movie, moment, disc, right);
+        disc = static_cast<uint8_t>(right);
+    }
+    const gfn<int(int, int)> callee(k_movie_callee);
+    return callee(a, movie);
+}
+
+void install_field_movie_hook() {
+    const uint8_t *site = reinterpret_cast<const uint8_t *>(G2H((k_movie_call)));
+    int32_t rel; std::memcpy(&rel, site + 1, 4);
+    if (site[0] == 0xE8 && k_movie_call + 5 + (uint32_t)rel == k_movie_callee) replace_call(k_movie_call, &field_movie_hook);
+    else std::fprintf(stderr, "[movies] movie code changed (a mod?): the save's disc is not checked\n");
+}
+
 // The battle's party records (1.02 US): the 0x44-byte ones beside the ATB gauge, and the
 // 0x440-byte character records (HP +0x10, Limit gauge +0x1B).
 constexpr uint32_t k_atb = 0x9A8B14, k_atb_stride = 0x44;
@@ -200,6 +244,8 @@ void ff7_boosters_toggle_battle() {
     show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Battle enhancement: %s", ff7_booster_battle ? "ON" : "OFF");
 }
 
+extern "C" int ff7_booster_auto;   // battle_menu.cpp: the party attacks by itself
+
 extern "C" void ff7_boosters_command(int cmd) {
     switch (cmd) {
     case 1: {   // speed, by Settings > Game boosters > Speed button (g_speed_steps)
@@ -222,6 +268,10 @@ extern "C" void ff7_boosters_command(int cmd) {
         gamehacks.companionSetSpeed(now > 0.9 ? 0.5 : now > 0.4 ? 0.25 : 1.0);
         break;
     }
+    case 7:
+        ff7_booster_auto = !ff7_booster_auto;
+        show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Auto battle: %s", ff7_booster_auto ? "ON" : "OFF");
+        break;
     default: break;
     }
 }
@@ -456,7 +506,7 @@ static void esui_help_box_frame() {
 
 // Once per frame on the game thread (companion.cpp).
 extern "C" void ff7_boosters_frame() {
-    if (!g_inited) { g_inited = true; install_battle_setup_hook(); read_defaults(); }
+    if (!g_inited) { g_inited = true; install_battle_setup_hook(); install_field_movie_hook(); read_defaults(); }
     struct game_mode *m = getmode_cached();
     const int mode = m ? (int)m->driver_mode : -1;
 

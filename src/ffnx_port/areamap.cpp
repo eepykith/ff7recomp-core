@@ -11,7 +11,8 @@
 //      5 item (x,z,0,0, label = what; second value 0 item, 1 materia, 2 gil), 7 save point
 //      (x,z,0,0), 8 exit (a line x1,z1,x2,z2, label = where it leads), 9 wall (x1,z1,x2,z2).
 //      10 a hidden find (x,z,0,0: no model, only a line the player presses OK at), 11 something
-//      else to look at the same way (a message, nothing to take).
+//      else to look at the same way (a message, nothing to take), 13 a scene of the story that
+//      waits there (x,z,0,0: walked over; "off" while it would not play).
 //      12 a ladder's end (x,z,0,0; second value 1 it goes up from here, 2 down).
 //      (1-3 solids, 4 exit box and 6 chest are other games'.)
 //      Then "lv":[...] each shape's level (-1 none) and "levels":[[zlow,zhigh],...]: the walkmesh's
@@ -67,6 +68,7 @@ extern "C" {
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 #include <chrono>
@@ -289,6 +291,8 @@ struct Lgp {
         auto it = places.find(id);
         if (it != places.end()) return it->second;
         std::string nm = file(id), res;
+        // field.tbl's own entries for the world map (wm0..wm63) have no field file to name them
+        if (id > 0 && id <= 64 && nm.size() > 2 && nm.compare(0, 2, "wm") == 0 && nm[2] >= '0' && nm[2] <= '9') return places[id] = "World map";
         std::vector<uint8_t> raw;
         std::string lower = nm;
         for (char &c : lower) c = (char)tolower((unsigned char)c);
@@ -313,8 +317,97 @@ struct Shape {
     int kind; std::vector<int> v; std::string label; int model = -1; int sub = 0;   // sub: item 0, materia 1, gil 2
     int lv = -1;                              // the level it is on (a piece of the walkmesh), -1 none
     std::vector<int> taken;                   // the savemap bits (byte * 8 + bit from k_vars) set when it is taken
-    std::vector<int> lines;                   // the entities whose line it is (kinds 10 and 11)
+    std::vector<int> lines;                   // the entities whose line it is (kinds 10, 11 and 13)
+    std::vector<uint8_t> script;              // kind 13: the scene's script, to ask whether it would play now
+    std::vector<int> temps;                   // kind 13: temporary variables known there (address, value, ...)
+    bool advances = false;                    // kind 13: it moves the Game Moment on
 };
+
+// The place in the savemap's variables of a script's bank and address, or -1 (5 and 6: the
+// temporary ones, gone when the field is left).
+int var_at(int bank, int addr) {
+    int page;
+    switch (bank) {
+    case 1: case 2: page = 0; break;
+    case 3: case 4: page = 1; break;
+    case 11: case 12: page = 2; break;
+    case 13: case 14: page = 3; break;
+    case 15: case 7: page = 4; break;
+    default: return -1;
+    }
+    return page * 256 + addr;
+}
+
+// ---- scenes waiting for the player (kind 13) ---------------------------------------------------
+// A line the player walks over whose script takes the controls away (UC) is a scene; one that first
+// tests the Game Moment (bank 1/2, address 0) is the story's, and plays only at its moment: the
+// reactor in nmkin_5 (0x6F <= moment < 0x78). Its tests are followed as the game would: true when
+// they lead to something else than the script's end, and the Game Moment was one of them.
+// Temporary variables (banks 5 and 6) are not known here, but for the floor tile (s.temps): a
+// scene that asks for another one is not marked. at_moment -1: now.
+// Every step goes forward, and there are 64 at most: a mod's script cannot hold the frame up.
+bool scene_plays(const Shape &s, const uint8_t *vars, int at_moment) {
+    const std::vector<uint8_t> &c = s.script;
+    bool moment = false;
+    size_t p = 0;
+    for (int steps = 0; steps < 64 && p < c.size(); steps++) {
+        const uint8_t op = c[p];
+        if (op == 0x10 || op == 0x11) {                                      // JMPF, JMPFL
+            if (p + (op == 0x10 ? 2 : 3) > c.size()) return false;
+            p += 1 + (op == 0x10 ? c[p + 1] : c[p + 1] | c[p + 2] << 8);
+            continue;
+        }
+        // not a test: the scene, or nothing (RET, or a jump back: a loop that waits)
+        if (op < 0x14 || op > 0x19) return op != 0x00 && op != 0x12 && op != 0x13 && moment;
+        const bool word = op >= 0x16, far_jump = op & 1;
+        const size_t at = p + (word ? 7 : 5), next = at + (far_jump ? 2 : 1);   // at: the jump, counted from itself
+        if (next > c.size()) return false;
+        int v[2];
+        for (int k = 0; k < 2; k++) {
+            const int bank = k ? c[p + 1] & 15 : c[p + 1] >> 4;
+            const int raw = word ? c[p + 2 + 2 * k] | c[p + 3 + 2 * k] << 8 : c[p + 2 + k];
+            if (!bank) { v[k] = raw; continue; }
+            if (bank == 5 || bank == 6) {
+                size_t i = 0;
+                while (i + 1 < s.temps.size() && s.temps[i] != (raw & 0xFF)) i += 2;
+                if (i + 1 >= s.temps.size()) return false;
+                v[k] = s.temps[i + 1];
+                continue;
+            }
+            const int a = var_at(bank, raw & 0xFF);
+            if (a < 0) return false;
+            const bool wide = bank == 2 || bank == 4 || bank == 12 || bank == 14 || bank == 7;
+            v[k] = vars[a] | (wide ? vars[a + 1] << 8 : 0);
+            if (a == 0) {
+                moment = true;
+                if (at_moment >= 0) v[k] = wide ? at_moment : at_moment & 0xFF;
+            }
+        }
+        if (op == 0x16 || op == 0x17) { v[0] = (int16_t)v[0]; v[1] = (int16_t)v[1]; }
+        bool yes;
+        switch (c[at - 1]) {
+        case 0: yes = v[0] == v[1]; break;
+        case 1: yes = v[0] != v[1]; break;
+        case 2: yes = v[0] > v[1]; break;
+        case 3: yes = v[0] < v[1]; break;
+        case 4: yes = v[0] >= v[1]; break;
+        case 5: yes = v[0] <= v[1]; break;
+        case 6: yes = (v[0] & v[1]) != 0; break;
+        case 7: yes = (v[0] ^ v[1]) != 0; break;
+        case 8: yes = (v[0] | v[1]) != 0; break;
+        case 9: yes = v[0] >> (v[1] & 31) & 1; break;
+        case 10: yes = !(v[0] >> (v[1] & 31) & 1); break;
+        default: return false;
+        }
+        p = yes ? next : at + (far_jump ? c[at] | c[at + 1] << 8 : c[at]);
+    }
+    return false;
+}
+// Not a scene that plays to the end of the game (a jump, a door), nor one that plays from its start
+// and changes nothing (it turns the player back).
+bool scene_waits(const Shape &s, const uint8_t *vars) {
+    return scene_plays(s, vars, -1) && !scene_plays(s, vars, 1999) && (s.advances || !scene_plays(s, vars, 0));
+}
 
 // ---- what a script hands over, and the bit it sets for that ------------------------------------
 bool gives(const uint8_t *p) {                // STITM, SMTRA, GOLDu with constant operands
@@ -325,16 +418,8 @@ int var_bit(const uint8_t *p) {               // BITON / OR of one constant bit 
     if (p[0] == 0x82 && !(p[1] & 15) && p[3] < 8) bit = p[3];
     else if (p[0] == 0x91 && !(p[1] & 15) && p[3] && !(p[3] & (p[3] - 1))) bit = __builtin_ctz(p[3]);
     else return -1;
-    int page;
-    switch (p[1] >> 4) {
-    case 1: case 2: page = 0; break;
-    case 3: case 4: page = 1; break;
-    case 11: case 12: page = 2; break;
-    case 13: case 14: page = 3; break;
-    case 15: case 7: page = 4; break;
-    default: return -1;                       // 5 and 6: gone when the field is left
-    }
-    return (page * 256 + p[2]) * 8 + bit;
+    const int at = var_at(p[1] >> 4, p[2]);
+    return at < 0 ? -1 : at * 8 + bit;
 }
 struct Loot {                                 // the gives of one piece of script
     int n = 0, sub = 0;
@@ -605,6 +690,22 @@ void build(const Field &f, int field_id, AreaMap &m) {
                     seen = ka;
                     loot(s, ka, kb, got);
                 }
+                if (!got.n) {
+                    // handed over by another entity [OK] asks (the Restore materia of nmkin_5: Cloud's
+                    // script); more than 3 things is a shop
+                    size_t ka, kb; sc.script_range(e, 1, ka, kb);
+                    for (size_t p = ka; p < kb;) {
+                        const int L = op_len(s + p, s + kb);
+                        if (p + L > kb) break;
+                        if (s[p] >= 1 && s[p] <= 3 && s[p + 1] < sc.ents && s[p + 1] != e) {
+                            size_t qa, qb; sc.script_range(s[p + 1], s[p + 2] & 31, qa, qb);
+                            loot(s, qa, qb, got);
+                        }
+                        if (got.n > 3) break;
+                        p += L;
+                    }
+                    if (got.n > 3) continue;
+                }
                 if (!got.n) continue;
                 // someone who talks, not a thing (or a body, which only says what was on it)
                 if (model >= 0 && model < (int)character.size() && character[model] && (asks || says > hands)) {
@@ -619,6 +720,106 @@ void build(const Field &f, int field_id, AreaMap &m) {
             } else if (!pc && model < 0 && have_line) lines.push_back({e, px, py, jump >= 0 || ladder, lv});
         }
         for (auto &l : lines) { const size_t was = m.s.size(); line_entity(l[0], l[1], l[2], l[3] != 0); for (size_t i = was; i < m.s.size(); i++) m.s[i].lv = l[4]; }
+        // does the script from a to b move the Game Moment on, itself or through one it asks for
+        // (3 deep; each script is read once, so scripts that ask for each other end)
+        auto advances = [&](size_t a, size_t b) {
+            std::vector<std::pair<size_t, size_t>> now{{a, b}}, next;
+            std::set<size_t> read{a};
+            for (int depth = 0; depth <= 3 && !now.empty(); depth++, now.swap(next)) {
+                next.clear();
+                for (const auto &r : now)
+                    for (size_t p = r.first; p < r.second && sc.s[p];) {
+                        const uint8_t *o = sc.s + p;
+                        const int L = op_len(o, sc.s + r.second);
+                        if (p + L > r.second) break;
+                        // PLUS!, PLUS2!, SETBYTE, SETWORD, PLUS, PLUS2 (the bank in the high half), INC!, INC2! (the low)
+                        const int bank = o[0] == 0x76 || o[0] == 0x77 || o[0] == 0x80 || o[0] == 0x81 || o[0] == 0x85 || o[0] == 0x86 ? o[1] >> 4
+                                       : o[0] == 0x7A || o[0] == 0x7B ? o[1] & 15 : 0;
+                        if ((bank == 1 || bank == 2) && o[2] == 0) return true;
+                        if (o[0] >= 1 && o[0] <= 3 && o[1] < sc.ents) {
+                            size_t qa, qb; sc.script_range(o[1], o[2] & 31, qa, qb);
+                            if (qa < qb && read.insert(qa).second) next.push_back({qa, qb});
+                        }
+                        p += L;
+                    }
+            }
+            return false;
+        };
+        // More than any field has (5): a mod's field cannot fill the memory with scripts.
+        constexpr int k_max_scenes = 24, k_max_tiles = 64;
+        int scenes = 0, tiles = 0;
+        // a scene that starts on a floor tile (the reactor in nmkin_5): a loop asks for the tile
+        // someone stands on (GETAI, into a temporary) and compares it with a tile, written there or
+        // in a temporary set once (SETBYTE, SETWORD)
+        for (int e = 0; e < sc.ents; e++) for (int k = 0; k < 2; k++) {
+            size_t a, b; sc.script_range(e, k, a, b);
+            if (k && a == sc.script(e, 0)) continue;         // no script 1: the same one again
+            for (size_t p = a; p < b && scenes < k_max_scenes && tiles < k_max_tiles; p += op_len(sc.s + p, sc.s + b)) {
+                if (sc.s[p] != 0xB9 || p + 4 > b) continue;
+                const int bank = sc.s[p + 1] & 15, addr = sc.s[p + 3];
+                const size_t q = p + 4;                      // the comparison comes right after
+                if (q + 9 > b || (bank != 5 && bank != 6)) continue;
+                const uint8_t *o = sc.s + q;
+                if (o[0] < 0x14 || o[0] > 0x19) continue;
+                const bool word = o[0] >= 0x16;
+                if (o[1] >> 4 != bank || o[2] != addr || o[word ? 6 : 4] != 0) continue;
+                tiles++;
+                int tile = word ? o[4] | o[5] << 8 : o[3];
+                Shape d{13, {0, 0, 0, 0}};
+                if (const int rb = o[1] & 15) {
+                    const int at = tile & 0xFF;
+                    int sets = 0;
+                    if (rb != 5 && rb != 6) continue;
+                    for (int e2 = 0; e2 < sc.ents; e2++) {
+                        size_t ea, eb; sc.range(e2, ea, eb);
+                        for (size_t w = ea; w + 4 <= eb; w += op_len(sc.s + w, sc.s + eb)) {
+                            const uint8_t *z = sc.s + w;
+                            if ((z[0] != 0x80 && z[0] != 0x81) || z[1] >> 4 != rb || z[2] != at) continue;
+                            sets += z[1] & 15 ? 2 : 1;
+                            tile = z[0] == 0x81 && w + 5 <= eb ? z[3] | z[4] << 8 : z[3];
+                        }
+                    }
+                    if (sets != 1) continue;
+                    d.temps = {at, tile};
+                }
+                if (tile < 0 || tile >= (int)m.tri.size() || !advances(q, b)) continue;
+                const auto &tr = m.tri[tile];
+                d.v[0] = m.tx(tr[0], tr[1]); d.v[1] = m.tz(tr[0], tr[1]);
+                d.lv = tr[3];
+                d.temps.push_back(addr); d.temps.push_back(tile);
+                d.script.assign(sc.s + q, sc.s + b);
+                d.advances = true;
+                m.s.push_back(d);
+                scenes++;
+            }
+        }
+        // the story's scenes (scene_waits): walked over, not pressed at, and not a way out
+        for (auto &l : lines) {
+            if (l[3]) continue;
+            size_t seen = 0;
+            for (int k = 2; k <= 6 && scenes < k_max_scenes; k++) {
+                size_t a, b; sc.script_range(l[0], k, a, b);
+                if (a == seen || a >= b) continue;
+                seen = a;
+                bool takes = false, button = false, tests = false;
+                for (size_t p = a; p < b; p += op_len(sc.s + p, sc.s + b)) {
+                    const uint8_t *o = sc.s + p;
+                    if (o[0] == 0x33 && p + 1 < b && o[1] == 1) takes = true;
+                    else if (o[0] >= 0x30 && o[0] <= 0x32) button = true;
+                    else if (o[0] >= 0x14 && o[0] <= 0x19) tests = true;
+                }
+                if (button || !tests) continue;
+                const bool on = advances(a, b);
+                if (!takes && !on) continue;
+                Shape d{13, {m.tx(l[1], l[2]), m.tz(l[1], l[2]), 0, 0}};
+                d.lv = l[4]; d.lines = {l[0]};
+                d.script.assign(sc.s + a, sc.s + b);
+                d.advances = on;
+                m.s.push_back(d);
+                scenes++;
+                break;
+            }
+        }
         // ladders: a mark at each end, pointing the way it goes from there (sub 1 up, 2 down)
         for (auto &a : ladders) {
             const int X = m.tx(a[0], a[1]), Z = m.tz(a[0], a[1]);
@@ -723,14 +924,14 @@ extern "C" void ff7_areamap_tick() {
         g_geo.swap(js);
         g_rev = rev;
     }
-    int counts[13] = {0};
-    for (const Shape &s : g_map.s) if (s.kind >= 0 && s.kind < 13) counts[s.kind]++;
-    ffnx_info("areamap: field %d %s \"%s\": %d floor on %zu levels, %d walls, %d exits, %d items, %d hidden finds, %d to look at, %d saves, %d ladder ends (%lld ms)\n", fid,
-              g_map.id.c_str(), g_map.name.c_str(), counts[0], g_map.levels.size(), counts[9], counts[8], counts[5], counts[10], counts[11], counts[7], counts[12],
+    int counts[14] = {0};
+    for (const Shape &s : g_map.s) if (s.kind >= 0 && s.kind < 14) counts[s.kind]++;
+    ffnx_info("areamap: field %d %s \"%s\": %d floor on %zu levels, %d walls, %d exits, %d items, %d hidden finds, %d to look at, %d saves, %d ladder ends, %d story spots (%lld ms)\n", fid,
+              g_map.id.c_str(), g_map.name.c_str(), counts[0], g_map.levels.size(), counts[9], counts[8], counts[5], counts[10], counts[11], counts[7], counts[12], counts[13],
               (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
     if (std::getenv("FF7_AREAMAP_DUMP")) {
         for (const Shape &s : g_map.s) {
-            if (s.kind != 5 && s.kind != 10 && s.kind != 11) continue;
+            if (s.kind != 5 && s.kind != 10 && s.kind != 11 && s.kind != 13) continue;
             std::string w;
             for (int b : s.taken) w += " bit " + std::to_string(b / 8) + "." + std::to_string(b % 8);
             for (int l : s.lines) w += " line " + std::to_string(l);
@@ -794,6 +995,10 @@ std::string ff7_areamap_live() {
     std::string off, open, at;
     for (size_t i = 0; i < g_map.s.size(); i++) {
         const Shape &s = g_map.s[i];
+        if (s.kind == 13) {                  // a scene that would not play now
+            if ((!s.lines.empty() && !line_on(s.lines[0])) || !scene_waits(s, vars)) off += (off.empty() ? "" : ",") + std::to_string(i);
+            continue;
+        }
         if (s.kind != 5 && s.kind != 10 && s.kind != 11) continue;
         if (s.kind == 5 && s.model >= 0 && s.model < n) {
             if (!visible(s.model)) { off += (off.empty() ? "" : ",") + std::to_string(i); continue; }

@@ -26,6 +26,8 @@ extern "C" {
 #include "ff7/defs.h"
 #include "ff7/field/enter.h"
 #include "ff7/widescreen.h"
+#include "ff7/battle/camera.h"
+#include <array>
 #include "audio.h"
 #include "music.h"
 #include "ff7_savestate.h"
@@ -33,6 +35,7 @@ extern "C" {
 #include <algorithm>
 #include <cstddef>
 
+namespace ff7::battle { extern std::array<bool, 16> isNewCameraFunction; }   // ff7/battle/camera.cpp
 void ff7r_field_fade_get(uint32_t *color, uint32_t *field_id);   // field.cpp
 void ff7r_field_fade_set(uint32_t color, uint32_t field_id);
 
@@ -439,9 +442,32 @@ void files_after_load(void *) {
 }
 const ff7_savestate_hook g_files_hook = { "ffnx-files", nullptr, files_save, files_before_load, files_restore, files_after_load };
 
+// ---- the battle camera (ff7/battle/camera.cpp) ----
+// FFNx's free camera notes the formation's own view when a battle starts (setupInitialCamera), in
+// host memory, and puts the camera there each idle frame. A state loaded into a session that never
+// started that battle had zeros there: the camera stood on the arena's floor, at the enemies' feet.
+// The view is in the state's own formation camera (guest memory), so it is noted again from there;
+// that needs nothing from the record, so older states get it too.
+int camera_save(void *, ff7_ss_writer put, void *buf) {
+    uint8_t v[16];
+    for (int i = 0; i < 16; i++) v[i] = ff7::battle::isNewCameraFunction[i];
+    return put(buf, v, sizeof v);
+}
+void camera_before_load(void *) { ff7::battle::isNewCameraFunction.fill(false); }
+void camera_restore(void *, const void *data, size_t n) {
+    for (size_t i = 0; i < 16 && i < n; i++) ff7::battle::isNewCameraFunction[i] = ((const uint8_t *)data)[i] != 0;
+}
+void camera_after_load(void *) {
+    ff7::battle::camera.reset();
+    struct game_mode *m = getmode();   // the state's mode: the cached one is still the running game's
+    if (m && m->driver_mode == MODE_BATTLE) ff7::battle::camera.setupInitialCamera();
+}
+const ff7_savestate_hook g_camera_hook = { "ffnx-battle-camera", nullptr, camera_save, camera_before_load, camera_restore, camera_after_load };
+
 struct Register {
     Register() { ff7_savestate_register(&g_hook); ff7_savestate_register(&g_facial_hook); ff7_savestate_register(&g_scene_hook); ff7_savestate_register(&g_prompts_hook);
-                 ff7_savestate_register(&g_deferred_hook); ff7_savestate_register(&g_kernel2_hook); ff7_savestate_register(&g_files_hook); }
+                 ff7_savestate_register(&g_deferred_hook); ff7_savestate_register(&g_kernel2_hook); ff7_savestate_register(&g_files_hook);
+                 ff7_savestate_register(&g_camera_hook); }
 } g_register;
 
 }  // namespace
