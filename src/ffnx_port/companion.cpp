@@ -55,6 +55,9 @@ const char *mode_name(int m) {
 
 // Each actor's ATB gauge in battle (0..0xFFFF), 0x44 bytes apart (1.02 US).
 constexpr uint32_t k_atb = 0x9A8B14, k_atb_stride = 0x44;
+// The party's Barrier and MBarrier gauges as the status window draws them (0x6DD73F, 0x6DD77D):
+// two words in the battle menu's record of each slot, 254 for a full bar, 0 without one.
+constexpr uint32_t k_barrier = 0xDBA498 + 0x1C, k_barrier_stride = 0x440;
 // The battle scene's enemy type records (name, level, ..., HP at +0xA4), 1.02 US.
 constexpr uint32_t k_scene_enemies = 0x9A8E9C;
 // The field script's UC flag (opcode 0x33, handler 0x614155): non-zero while the script has
@@ -615,6 +618,13 @@ std::string build_snapshot() {
                  hp, mhp, mp, mmp, (unsigned)c.current_limit_bar, (int)c.current_limit_level, atb);
         j += b;
         if (queued) j += ",\"queued\":1";
+        if (battle) {
+            const uint16_t *g = (const uint16_t *)G2H((k_barrier + k_barrier_stride * slot));
+            if (g[0] || g[1]) {
+                snprintf(b, sizeof b, ",\"bar\":%u,\"mbar\":%u", (unsigned)g[0], (unsigned)g[1]);
+                j += b;
+            }
+        }
         const unsigned acc = (unsigned char)c.field_1E;
         j += ",\"wpn\":\"" + ktext(k_txt_weapons, (unsigned char)c.equipped_weapon) + "\",\"arm\":\"" +
              ktext(k_txt_armor, (unsigned char)c.equipped_armor) + "\",\"acc\":\"" +
