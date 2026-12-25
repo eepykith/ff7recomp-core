@@ -366,6 +366,13 @@ void savemap_json(std::string &j, const savemap *sm, bool world) {
     snprintf(b, sizeof b, "\"stats\":{\"battles\":%u,\"escapes\":%u,\"kills\":%u,\"races\":%u,\"countdown\":%u},",
              *(const uint16_t *)(s + 0x0BBC), *(const uint16_t *)(s + 0x0BBE), kills, races, sm->countdown_timer);
     j += b;
+    // The windows' colors as the game draws them now (0x91EFC8, FFNx's dword_91EFC8): blue, green, red
+    // and a fourth byte for the upper left, lower left, upper right and lower right corners. The
+    // savemap's own at +0x48 are only written on saving, so a new game has none there. Sent as
+    // 0xRRGGBB each: upper left, upper right, lower left, lower right.
+    const uint32_t *w = (const uint32_t *)G2H(0x91EFC8);
+    snprintf(b, sizeof b, "\"wc\":[%u,%u,%u,%u],", w[0] & 0xFFFFFF, w[2] & 0xFFFFFF, w[1] & 0xFFFFFF, w[3] & 0xFFFFFF);
+    j += b;
     // Date (love) points, 0x0BA7..0x0BAA (the field scripts' bank 1, 3..6; md1stin starts them
     // at 50, 30, 10, 0): Aerith, Tifa, Yuffie, Barret (#71). The highest one
     // decides who asks Cloud out at the Gold Saucer. Names as the player chose them.
