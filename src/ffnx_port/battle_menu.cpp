@@ -573,8 +573,8 @@ void auto_tick(bool battle) {
         if (st != 0 && auto_wait_for(slot, st == k_win_magic ? 2 : st == k_win_eskill ? 8 : 0)) { g_auto_timer = 1; return; }
         s = plan_step(st, slot);
         if (g_plan.cancel) ffnx_info("auto battle: slot %d gives plan %d up in window %d\n", slot, (int)g_plan.kind, st);
-    } else if (st == 0x18 && first_is_lost(slot, 0x14)) {
-        s.goal = G_BACK;
+    } else if (st == 0x18 && (!g_auto_limit || first_is_lost(slot, 0x14))) {
+        s.goal = G_BACK;                       // the gauge filled while it chose Attack: the turn anew
     } else if (st == 0x18) {
         int last = -1;
         for (int i = 0; i < 8; i++) {

@@ -1325,6 +1325,11 @@ int main() {
         const Plan p = plan_cure(0, 1, &dry); check(p.kind == Plan::CURE && p.target == 2, "a side attack: a cure for those it reaches");
         m = fight(STANCE_BALANCED, 0x14); limit_row(0, 0, 0x02, 0x03, 0x11, 32, 0xFF, ~0u, 0x1A); who[4].currentHP = 100; who[5].currentHP = 400; wr<uint8_t>(k_attacks + 0x1C * FIRE3, 255); choose(1, 2, FIRE3, 1 << 4);
         check(enemies_after(0).left[4] < -400 && limit_worth(0, 0).kind == LimitPick::DAMAGE, "Blade Beam beside one who is as good as felled");
+        // the gauge fills while OK on Attack isn't taken: that OK opens the Limits
+        for (int mode : { 5, 1, 0 }) {
+            m = fight(STANCE_ATTACK); m.next = mode; if (mode) limit_row(0, 0, 0x11, mode, 0x04, 16, 0xFF, ~0u, 0xFF, 0xFF, 0x200); wr<uint8_t>(k_rec + 0xAC + 1, 0x7F); if (mode) m.start = 0;
+            m.deaf = true; run(m, 10); wr<uint8_t>(k_rec + 0x4C, 0x14); m.deaf = false; run(m, 600); check(m.turns == 1 && m.limit == 0, "a Limit that got ready while it chose Attack");
+        }
         // a third round of these
         m = fight(STANCE_BALANCED); learn(0, 6, ESUNA); who[2].statusMask = S_SLEEP; limit_row(1, 0, 0x11, 0x05, 0x04, 16, 0x7F, S_CURED, 0xFF, 0xFF, 0x200); choose(1, 0x14, 0x11, 7);
         check(!still_ill(2, 0), "a waiting Limit's cure counts");
