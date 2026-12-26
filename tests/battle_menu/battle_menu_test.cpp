@@ -66,7 +66,8 @@ struct Game {
             if (now & PAD_LEFT) st(1);
             if (now & PAD_OK) { defended = true; turns++; st(-1); }
         } else if (st() == 0x18) {
-            if (now & PAD_OK) { limit = rd<uint32_t>(cur + 0x118) + rd<uint32_t>(cur + 0x118 + 4); aim(); }
+            if (now & PAD_CANCEL) st(1);
+            else if (now & PAD_OK) { limit = rd<uint32_t>(cur + 0x118) + rd<uint32_t>(cur + 0x118 + 4); aim(); from = 0x18; }
         } else if (st() == 0x1B) {
             if ((now & PAD_OK) && --reels == 0) { turns++; st(-1); }   // the game aims by itself (0x6DA823)
         } else if (st() == 0) {
@@ -110,7 +111,7 @@ static Game fresh(int first) {
     std::memset(g_guest + 0x9A8000, 0, 0x6000);
     ff7_booster_stance = STANCE_ATTACK; ff7_booster_items = 2; ff7_booster_items_keep = 3; item_rows(); auto_forget();
     for (int i = 0; i < 3; i++) { g_sent[i] = Sent{}; g_guarded[i] = false; }
-    g = Steer{}; g_tap_new = false; g_held = false; g_up = 1000; g_auto_own = -1; g_auto_timer = g_auto_closed = 0;
+    g = Steer{}; g_tap_new = false; g_held = false; g_up = 1000; g_auto_own = -1; g_auto_timer = g_auto_closed = 0; g_loaded_ms = 0;
     g_pad = 0; g_mode.driver_mode = MODE_BATTLE;
     for (int i = 0; i < 16; i++) command(i, 0xFF);
     command(0, first); command(1, 2); command(2, 5);
@@ -421,6 +422,9 @@ int main() {
         g_picks[0].told = true; g_picks[2].a.targets = 1; check(has("\"pick\":[{\"who\":0,") && has("{\"who\":1,\"to\":-4,"), "none of, or for, one who is gone");
         for (Pick &p : g_picks) p = Pick{};
         party(0, 3, 2); check(to(G_TARGET, 0) == 0 && to(G_SWITCH, 2) == 2, "a full party: as before");
+        // the flashback in Kalm: Young Cloud and Sephiroth are in no list, but have their turns
+        m = start(9, 10, 0xFF); wr<uint8_t>(k_slot, 0); check(has("\"who\":0") && to(G_TARGET, 1) == 1, "somebody the list leaves out still chooses");
+        m = start(9, 2, 0xFF); wr<uint8_t>(k_slot, 0); check(has("\"who\":1") && to(G_TARGET, 0) == 1, "after those who are in it");
         st(-1); party(0, 0, 0);
     }
     // ---- stances ----
@@ -1276,6 +1280,94 @@ int main() {
             who[0].statusMask = 0; ring_empties(); choose(0, 1, 0, 0x10); run(m, 1); check(g_picks[0].why.empty(), "nor beside the next");
         }
         m = fight(STANCE_BALANCED); learn(0, 6, CURE2); who[1].currentHP = 380; run(m, 200); ff7_bm_player_input(); told(m, 2, CURE2, 2, "", "nor while they are playing");
+    }
+    {   // what changes while it chooses
+        const auto cure = [&](int window) { Game m = fight(STANCE_BALANCED); learn(0, 6, CURE2); who[1].currentHP = 250; until(m, window); return m; };
+        Game m = cure(0); who[1].currentHP = 1000; run(m, 200); check(ended_in_attack(m), "no cure for one who is well again");
+        m = cure(0); who[1].statusMask = S_REFLECT; run(m, 200); check(ended_in_attack(m), "nor one that would bounce off now");
+        m = cure(6); ff7_booster_stance = STANCE_ATTACK; run(m, 200); check(ended_in_attack(m), "nor after a change to Attack only");
+        m = fight(STANCE_BALANCED); ethers(0, HI_POTION, 9); who[1].currentHP = 250; until(m, 0); ff7_booster_items = 0; run(m, 200); check(ended_in_attack(m), "nor an item once they are switched off");
+        m = cure(0); m.deaf = true; run(m, 10); ff7_booster_stance = STANCE_ATTACK; m.deaf = false; run(m, 200); check(ended_in_attack(m), "nor while its OK wasn't taken yet");
+        m = fight(STANCE_AGGRESSIVE); learn(0, 6, FIRE); until(m, 0); who[4].statusMask = who[5].statusMask = S_REFLECT; run(m, 200); check(ended_in_attack(m), "nor an attack spell that would come back");
+        m = fight(STANCE_AGGRESSIVE); learn(0, 6, FIRE); who[0].currentMP = 9; ethers(7, ETHER, 9); until(m, 0); who[0].currentMP = who[0].maxMP; run(m, 200); check(cast(m, 6, FIRE, 4, false), "nor an Ether with full MP");
+        // a state loaded with its list open
+        m = cure(6); auto_after_load(nullptr); run(m, 100); check(st() == 6, "a loaded state: a moment for the player");
+        g_loaded_ms = now_ms() - k_auto_wait_ms - 1; run(m, 300); check(cast(m, 6, CURE2, 1, false), "then it goes on by itself");
+        m = fight(STANCE_ATTACK, 0x14); m.reels = 3; until(m, 0x1B); auto_after_load(nullptr); run(m, 100); check(m.reels == 3, "a moment for the reels as well");
+        m = cure(6); auto_after_load(nullptr); g_loaded_ms -= 10; g_player_ms = now_ms() - 5; run(m, 1); pause_over(); run(m, 300); check(st() == 6, "but not when they touched it");
+        for (int window : { 6, 0 }) {
+            m = cure(window); ff7_booster_auto = 0; run(m, 10); ff7_booster_auto = 1; run(m, 100); const bool waits = st() == window;
+            if (g_loaded_ms) g_loaded_ms -= k_auto_wait_ms; run(m, 300); check(waits && cast(m, 6, CURE2, 1, false), "switched off and on again with its window open: the same");
+        }
+    }
+    {   // what the others count on
+        Game m = fight(STANCE_BALANCED); learn(0, 6, CURE2); who[2].currentHP = 200; choose(1, 2, CURE2, 1 << 2); run(m, 200); check(attacked(m), "a Cure2 the player chose counts");
+        m = fight(STANCE_BALANCED); item_row(X_POTION, 1, 0x26, 25, 0xFF, ~0u, 0x200, 0xFFFF); ethers(0, X_POTION, 9); who[1].currentHP = 250; run(m, 200); check(attacked(m), "an X-Potion is the player's, whatever it does");
+        m = fight(STANCE_BALANCED); weapon(1, CUT); wr<uint8_t>(k_weapons + k_weapon_stride, 0x20); wr<uint32_t>(at(1, 4), 0x40); who[4].currentHP = 5000; choose(1, 0x19, 0, 1 << 4);
+        const Damage d = weapon_damage(1, 4); check(enemies_after(0).left[4] == 5000 - (d.sure ? 2 * d.hp : 0), "2x-Cut: two Attacks, by the rows");
+        m = fight(STANCE_AGGRESSIVE); learn(0, 6, FIRE); wr<uint16_t>(at(4, 0x22), 512);
+        const int before = magic_damage(0, FIRE, 4, false, false).hp; attack(FIRE, 4, 0x0F, 0x22, 8, 0xFF, 0xFF, ~0u, 1, 0xF9FF);
+        check(before <= 1 && magic_damage(0, FIRE, 4, false, false).hp > 100, "Ultima goes through magic defense");
+        m = fight(STANCE_AUTO); boss(); for (int e : { 4, 5 }) who[e].currentHP = who[e].maxHP = 9999; learn(0, 6, FIRE3); who[0].maxMP = 200; who[0].currentMP = 48; ethers(7, ETHER, 9); run(m, 200);
+        check(m.list == 5, "Auto against a boss: an Ether for a spell that can't be paid any more");
+        m = fight(STANCE_AUTO); boss(); for (int e : { 4, 5 }) who[e].currentHP = who[e].maxHP = 9999; learn(0, 6, FIRE3); wr<uint8_t>(entry_of(0, 6, FIRE3) + 1, 130); who[0].maxMP = 160; who[0].currentMP = 0; ethers(7, ETHER, 9); run(m, 200);
+        check(attacked(m), "but not when it would still be too little");
+        m = fight(STANCE_AUTO); boss(); for (int e : { 4, 5 }) who[e].currentHP = who[e].maxHP = 9999; learn(0, 6, FIRE3); who[0].maxMP = 300; who[0].currentMP = 60; run(m, 200);
+        check(cast(m, 6, FIRE3, 4, false), "with none left the last MP is spent on the boss");
+        m = fight(STANCE_BALANCED); learn(0, 6, CURE2); limit_row(1, 0, 0x11, 0x05, 0x04, 16, 0xFF, ~0u, 0xFF, 0xFF, 0x200); for (int i = 0; i < 3; i++) who[i].currentHP = 400; choose(1, 0x14, 0x11, 7); run(m, 200);
+        check(attacked(m), "a healing Limit the player chose counts");
+        m = fight(STANCE_BALANCED, 0x14); for (int e : { 4, 5 }) wr<uint32_t>(at(e, 4), 0x100); run(m, 200); check(m.defended, "no Limit on enemies that take nothing from it");
+        m = fight(STANCE_BALANCED); attack(0x52, 8, 0x07, 0x22, 99, 0xFF, 0xFF, ~0u, 0, 0xFDFF); wr<uint8_t>(k_attacks + 0x1C * 0x52, 255); choose(1, 0x0D, 0x52 - 0x48, 1 << 4); const bool fells = enemies_after(0).left[4] < 500;
+        who[1].statusMask = S_SILENCE; check(fells && enemies_after(0).left[4] == 500, "a silenced one's Enemy Skill does nothing");
+        m = fight(STANCE_AGGRESSIVE); learn(0, 6, FIRE); learn(0, 6, FIRE3); who[0].maxMP = 200; who[0].currentMP = 48; ethers(7, ETHER, 9); wr<uint8_t>(k_rec + 0x4C + 6 + 3, 2);
+        check(plan_ether(0, STANCE_AGGRESSIVE, false).kind == Plan::NONE, "no Ether while Magic is sealed");
+        m = fight(STANCE_BALANCED); side_attack(); learn(0, 4, WHITE_WIND); who[1].statusMask = S_CONFUSED; who[2].statusMask = S_SLEEP; bool dry = false;
+        const Plan p = plan_cure(0, 1, &dry); check(p.kind == Plan::CURE && p.target == 2, "a side attack: a cure for those it reaches");
+        m = fight(STANCE_BALANCED, 0x14); limit_row(0, 0, 0x02, 0x03, 0x11, 32, 0xFF, ~0u, 0x1A); who[4].currentHP = 100; who[5].currentHP = 400; wr<uint8_t>(k_attacks + 0x1C * FIRE3, 255); choose(1, 2, FIRE3, 1 << 4);
+        check(enemies_after(0).left[4] < -400 && limit_worth(0, 0).kind == LimitPick::DAMAGE, "Blade Beam beside one who is as good as felled");
+        // a third round of these
+        m = fight(STANCE_BALANCED); learn(0, 6, ESUNA); who[2].statusMask = S_SLEEP; limit_row(1, 0, 0x11, 0x05, 0x04, 16, 0x7F, S_CURED, 0xFF, 0xFF, 0x200); choose(1, 0x14, 0x11, 7);
+        check(!still_ill(2, 0), "a waiting Limit's cure counts");
+        m = fight(STANCE_BALANCED); who[2].statusMask = S_SLEEP; choose(1, 2, ESUNA, 1 << 2); const bool cured = !still_ill(2, 0); who[1].statusMask = S_SILENCE; check(cured && still_ill(2, 0), "a silenced one's cure doesn't");
+        m = fight(STANCE_BALANCED, 0x14); wr<uint8_t>(k_rec + 0xAC + 1, 0x7F); limit_row(0, 0, 0, 0x13, 0x11, 48, 0xFF, ~0u, 0xFF, 0xFF, CUT); away(4); wr<uint32_t>(at(5, 4), 0x100); run(m, 200);
+        check(m.defended, "one out of reach, the other takes nothing: no Limit");
+        m = fight(STANCE_BALANCED, 0x14); m.start = 4; wr<uint32_t>(at(4, 4), 0x100); who[5].currentHP = 60; attack(MATRA_MAGIC + 0x48, 8, 0x07, 0x22, 99, 0xFF, 0xFF, ~0u, 0, 0xFDFF); wr<uint8_t>(k_attacks + 0x1C * 0x52, 255); choose(1, 0x0D, MATRA_MAGIC, 1 << 5); run(m, 200);
+        check(!(enemies_after(0).standing >> 5 & 1u) && m.target == 5, "a Limit at one who falls anyway rather than at one it can't hurt");
+        m = fight(STANCE_BALANCED); learn(0, 6, CURE2); who[1].currentHP = 250; who[1].statusMask = S_PEERLESS; run(m, 200); check(attacked(m), "no cure works through Peerless");
+        const auto ether = [&](int mp, int most, int count) { Game n = fight(STANCE_AUTO); boss(); for (int e : { 4, 5 }) who[e].currentHP = who[e].maxHP = 9999; learn(0, 6, FIRE3); who[0].currentMP = mp; who[0].maxMP = most; ethers(7, ETHER, count); return n; };
+        m = ether(40, 500, 9); run(m, 200); const bool drunk = m.list == 5; who[0].currentMP = 140; turn(m, 0); run(m, 200); check(drunk && cast(m, 6, FIRE3, 4, false), "Auto casts after its Ether, and doesn't save the MP");
+        m = ether(4, 700, 4); run(m, 200); check(attacked(m), "nor drinks one that would still leave it saving");
+        m = fight(STANCE_BALANCED); learn(0, 6, CURE2); who[1].currentHP = 250; run(m, 200); sent_update(); const bool sent = g_sent[0].plan.kind == Plan::HEAL; who[0].statusMask = S_BERSERK; sent_update();
+        check(sent && g_sent[0].plan.kind == Plan::NONE, "a heal nobody waits for once its caster is Berserk");
+        m = ether(0, 500, 4); wr<uint8_t>(entry_of(0, 6, FIRE3) + 1, 130); run(m, 200); check(attacked(m), "no last spare Ether when one is too little");
+        m = ether(48, 200, 9); ff7_booster_stance = STANCE_AGGRESSIVE; for (int e : { 4, 5 }) who[e].statusMask = S_REFLECT; run(m, 200); check(attacked(m), "nor one for a spell that would come back");
+        m = ether(48, 200, 9); learn(0, 6, FIRE); learn(0, 4, MATRA_MAGIC); wr<uint8_t>(k_attacks + 0x1C * 0x52 + 0xF, 1); wr<uint8_t>(k_rec + 0x4C + 6 + 3, 2); wr<uint8_t>(k_rec + 0x4C + 18 + 3, 0); wr<uint8_t>(entry_of(0, 4, MATRA_MAGIC) + 1, 60); run(m, 200);
+        check(attacked(m), "nor for a spell of a sealed command");
+        m = fight(STANCE_ATTACK); learn(0, 6, FIRE3); until(m, 0); m.deaf = true; run(m, 10); ff7_booster_stance = STANCE_AGGRESSIVE; m.deaf = false; run(m, 300); check(cast(m, 6, FIRE3, 4, false), "a new stance while the Attack's OK wasn't taken: the turn anew");
+        m = fight(STANCE_AGGRESSIVE); wr<uint8_t>(k_layout, 4); wr<uint16_t>(k_groups, 7); wr<uint16_t>(k_groups + 2, 1 << 4); wr<uint16_t>(k_groups + 4, 1 << 5);
+        Plan all; all.kind = Plan::OFFENSE; all.window = 6; all.id = FIRE; all.target = 4; all.all = true; who[5].statusMask = S_REFLECT; st(0); wr<uint8_t>(k_tgt_actor, 4); const bool fine = plan_target_ok(all);
+        wr<uint8_t>(k_tgt_actor, 5); check(fine && !plan_target_ok(all), "a pincer attack: the group the hand is in"); st(-1);
+        for (int stance : { STANCE_AGGRESSIVE, STANCE_BALANCED }) {
+            m = fight(stance); learn(0, 6, FIRE); learn(0, 6, CURE2); who[0].currentMP = 60; ethers(7, ETHER, 9); who[5].currentHP = 0; who[4].currentHP = 20; run(m, 200); check(attacked(m), "no Ether when one sure Attack ends it");
+        }
+        m = fight(STANCE_ATTACK, 0x14); g_save.party_members[0] = 2; m.reels = 3; learn(0, 6, FIRE); for (int e : { 4, 5 }) wr<uint32_t>(at(e, 4), 0x100); run(m, 300);
+        check(m.reels == 3 && cast(m, 6, FIRE, 4, false), "nor Tifa's reels on enemies that take no blow"); g_save.party_members[0] = 0;
+        m = fight(STANCE_ATTACK); weapon(0, CUT); away(4); away(5); learn(0, 6, CURE2); who[1].currentHP = 250; until(m, 3); m.deaf = true; run(m, 10); ff7_booster_stance = STANCE_BALANCED; m.deaf = false; run(m, 300);
+        check(!m.defended && cast(m, 6, CURE2, 1, false), "nor a Defend after another stance was set");
+        m = fight(STANCE_ATTACK); weapon(0, CUT); away(4); wr<uint32_t>(at(4, 4), 0x100); until(m, 0); who[5].currentHP = 0; wr<uint16_t>(k_tgt_mask, 0x0017); wr<uint16_t>(k_selectable, 0x0017); run(m, 300);
+        check(m.defended, "the last one in reach falls while it aims: the turn anew, not a wait");
+        const auto falls = [&](int first, int all = 0) {   // 5, the only one in reach, falls while OK isn't taken; the hand goes to 4
+            m = fight(STANCE_BALANCED, first); m.start = 5; m.next = all; learn(0, 6, FIRE); weapon(0, CUT); away(4); for (int i : { 0, 1 }) limit_is(0, i, all ? 7 : 0x13, CUT);
+            until(m, 0); m.deaf = true; run(m, 10); who[5].currentHP = 0; wr<uint16_t>(k_tgt_mask, 0x0017); wr<uint16_t>(k_selectable, 0x0017); wr<uint8_t>(k_tgt_actor, 4); m.deaf = false; run(m, 400);
+            return cast(m, 6, FIRE, 4, false);
+        };
+        check(falls(1) && falls(0x14), "the same for a Limit, also while its OK isn't taken");
+        check(falls(0x18, 6) && falls(0x14, 6), "and for those at all of them");
+        const auto flash = [&](uint32_t immune) { m = fight(STANCE_ATTACK, 0x1A); m.next = 6; learn(0, 6, FIRE); for (int e : { 4, 5 }) wr<uint32_t>(k_actor2 + k_actor2_stride * e + 0x34, immune); run(m, 200); };
+        flash(0); check(m.cmd == 0x1A, "Flash on those Death gets to"); flash(1); check(cast(m, 6, FIRE, 4, false), "a spell on those it doesn't");
+        m = fight(STANCE_AGGRESSIVE); learn(0, 6, FIRE); who[0].currentMP = 0; who[0].maxMP = 200; ethers(7, ETHER, 9); for (int e : { 4, 5 }) who[e].currentHP = 100; run(m, 200);
+        check(attacked(m), "no Ether for a spell an Attack does as well as");
+        m = fight(STANCE_AGGRESSIVE); learn(0, 6, FIRE); until(m, 0); m.deaf = true; run(m, 10); for (int t : { 0, 1 }) takes(t, 0, 7); m.deaf = false; run(m, 300); check(ended_in_attack(m), "nor a spell they absorb by now");
     }
     printf(g_failed ? "%d failed\n" : "all passed\n", g_failed);
     return g_failed != 0;

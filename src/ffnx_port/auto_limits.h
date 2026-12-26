@@ -84,6 +84,19 @@ double limit_does(int slot, const Limit &l, int e, int left, int up) {
     return random ? d * hits / std::max(1, up) : d * hits;
 }
 
+// What a Limit that waits will give each it is for.
+LimitGives limit_gives(int slot, unsigned id, int max) {
+    LimitGives g;
+    for (int i = 0; i < 3; i++) {
+        const Limit l = limit_at(slot, i);
+        if (l.id != (int)id || (l.target & 2)) continue;
+        if (l.elements & 0x200) g.hp = l.formula == 8 ? max : l.formula == 4 ? (int)((long long)max * l.power / 32) : 0;
+        if (cures_status(l)) { g.revives = l.status & 1; g.cures = l.status & ~1u; }
+        return g;
+    }
+    return g;
+}
+
 struct LimitPick {
     enum Kind { NONE, HEAL, CURE, DAMAGE, HELP, LOSES, WASTED } kind = NONE;   // LOSES: the member acts alone from then on
     int i = -1;
@@ -116,7 +129,7 @@ LimitPick limit_worth(int slot, int i) {
             strips |= a.status & (S_RESIST | 1u << 28);
             const double gives = l.formula == 8 ? a.max : l.formula == 4 ? (double)a.max * l.power / 32 : 0;
             p.whole = std::max(p.whole, gives);
-            if (gives > 0 && !(a.status & S_SHIELD)) {
+            if (gives > 0 && !(a.status & (S_SHIELD | S_PEERLESS))) {
                 p.worth += std::min(gives, (double)(a.max - a.hp)); p.members |= 1u << m;
                 low |= (long long)a.hp * 100 < (long long)a.max * 35;
             }
@@ -150,7 +163,7 @@ LimitPick limit_worth(int slot, int i) {
         if (!(f.up >> e & 1u)) continue;
         const double d = limit_does(slot, l, e, actor(e).currentHP, up), now = f.standing >> e & 1u ? std::min(d, (double)f.left[e]) : 0;
         if (all) { p.worth += now; p.whole += d; } else { p.worth = std::max(p.worth, now); p.whole = std::max(p.whole, d); }
-        if (l.effect == 0x1A) beside += std::min<double>(limit_damage(slot, e, 16, 0, 0xFFFF, up > 2).hp, f.left[e]);   // Blade Beam's sparks
+        if (l.effect == 0x1A) beside += std::min<double>(limit_damage(slot, e, 16, 0, 0xFFFF, up > 2).hp, std::max(0, f.left[e]));   // Blade Beam's sparks
         stops |= gives_status(l) && can_get(e, l.status & ~1u & 0x480);       // Seal Evil: Silence, Stop
     }
     if (all) { p.among = 0; for (int e = 4; e < 10; e++) p.among += f.standing >> e & 1u; }
@@ -160,10 +173,19 @@ LimitPick limit_worth(int slot, int i) {
     return p;
 }
 
-// Has the member learned Limit i of the list, and does it get to anybody it is for?
+// Every enemy it gets to takes nothing from this Limit, a blow like any Attack?
+bool hurts_nobody(int slot, int i) {
+    const Limit l = limit_at(slot, i);
+    if (l.formula != 1 || !l.power || sure_death(l) || (reels(slot) && ff7_externals.savemap->party_members[slot] != 2)) return false;   // Tifa's all are blows
+    const unsigned up = enemies_up(), near = up & ~out_of_reach(slot, l.elements);
+    for (int e = 4; e < 10; e++)
+        if ((near >> e & 1u) && !(rd<uint32_t>(at(e, 4)) & 0x4100) && !(actor(e).statusMask & (S_PETRIFY | S_PEERLESS)) && takes_elements(l.elements, e) > 0) return false;
+    return up;
+}
+// Has the member learned Limit i of the list, and does it get to, and hurt, anybody it is for?
 bool limit_usable(int slot, int i) {
     if (!limit_learned(slot, i)) return false;
-    return !(rd<uint8_t>(k_limits + k_rec_stride * (uint32_t)slot + 0x1C * (uint32_t)i + 0xC) & 2) || !reaches_nobody(slot, limit_elements(slot, i));
+    return !(rd<uint8_t>(k_limits + k_rec_stride * (uint32_t)slot + 0x1C * (uint32_t)i + 0xC) & 2) || (!reaches_nobody(slot, limit_elements(slot, i)) && !hurts_nobody(slot, i));
 }
 // The Limit for this turn; NONE: there is none that gets to anybody. Tifa's reels start with her first, and go on from there.
 LimitPick limit_pick(int slot) {

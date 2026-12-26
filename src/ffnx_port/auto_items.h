@@ -92,9 +92,14 @@ Stock stock_of(int id) {
 }
 bool to_spare(const Stock &s) { return s.index >= 0 && s.count > ff7_booster_items_keep; }
 
+// By the player's setting, in this fight.
+bool items_allowed() { return ff7_booster_items > 1 || (ff7_booster_items == 1 && boss_fight()); }
+// X-Potion, Turbo Ether, Elixir, Megalixir: the player's, also when a mod has them do less.
+bool kept_for_player(int id) { return id == 2 || (id >= 4 && id <= 6); }
+
 // f(item number, its place in the list) for each this member may use now, by the player's setting.
 template <class F> void each_item(int slot, F f) {
-    if (g_spells_only || ff7_booster_items <= 0 || (ff7_booster_items == 1 && !boss_fight())) return;
+    if (g_spells_only || !items_allowed()) return;
     const int command = find_command(slot, 4);
     if (command < 0 || command_blocked(slot, command)) return;
     uint16_t count[128] = {};
@@ -106,7 +111,7 @@ template <class F> void each_item(int slot, F f) {
         if (!count[id]) place[id] = (int16_t)i;
         count[id] += rd<uint8_t>(e + 2);
     }
-    for (int id = 0; id < 128; id++) if (count[id] && to_spare({ count[id], place[id] })) f(id, (int)place[id]);
+    for (int id = 0; id < 128; id++) if (count[id] && !kept_for_player(id) && to_spare({ count[id], place[id] })) f(id, (int)place[id]);
 }
 Plan item_plan(int slot, Plan::Kind kind, int id, int index, int target) {
     Plan p;

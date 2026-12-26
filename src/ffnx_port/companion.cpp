@@ -11,9 +11,9 @@ extern "C" {
 // mode calls into the game, which only that thread may do. The UI thread copies the last one.
 // Commands go the other way through a mailbox the game thread drains in the same call
 // (FFNx's toggles draw popups; save states run there).
-#include <atomic>
 #include <chrono>
 #include <mutex>
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -36,7 +36,8 @@ extern "C" void ff7_bm_tick();
 
 namespace {
 
-std::atomic<int> g_command{0};
+std::mutex g_command_lock;
+std::vector<int> g_commands;                   // the panel's, in order, until the next frame
 std::mutex g_snap_lock;
 std::string g_snap = "{\"ready\":0}";
 
@@ -446,7 +447,10 @@ std::string ff7_companion_materia_name(unsigned id) { return ktext(k_txt_materia
 extern "C" void ff7_areamap_tick();
 std::string ff7_areamap_live();
 
-extern "C" void ff7_companion_command(int cmd) { g_command = cmd; }
+extern "C" void ff7_companion_command(int cmd) {
+    std::lock_guard<std::mutex> lk(g_command_lock);
+    g_commands.push_back(cmd);
+}
 // Settings > Display > Screen filter while the game runs (FFNx's screen_filter, cfg.cpp: read
 // from FFNx.toml at boot, used by the post shaders each frame): 0 off, 1 CRT, 2 scanlines, 3 LCD
 extern int screen_filter;
@@ -755,8 +759,12 @@ extern "C" void ff7_companion_frame() {
     }
     ff7_boosters_frame();
     ff7_achievements_frame();
-    int cmd = g_command.exchange(0);
-    switch (cmd) {
+    std::vector<int> commands;
+    {
+        std::lock_guard<std::mutex> lk(g_command_lock);
+        commands.swap(g_commands);
+    }
+    for (const int cmd : commands) switch (cmd) {
     case 1: case 4: case 5: case 6: case 7: case 10: case 11: case 12: case 13: case 14: case 20: case 21: case 22: ff7_boosters_command(cmd); break;
     case 2: ff7_savestate_request(0, "current"); break;
     case 3: ff7_savestate_request(1, "current"); break;

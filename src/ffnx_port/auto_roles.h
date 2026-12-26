@@ -154,9 +154,12 @@ bool gives_barriers(int s) {
 bool has_chosen(int s) { Action w[4]; return actions_waiting(s, w, 4) > 0; }
 
 // Is the best attack spell clearly better than an Attack?
-bool good_magic(int slot, bool now) {
+bool good_magic(int slot, bool now, int after_ether) {
     double worth = 0;
-    if (plan_offense(slot, 1, &worth).kind == Plan::NONE) return false;
+    g_after_ether = after_ether;
+    const Plan p = plan_offense(slot, 1, &worth);
+    g_after_ether = 0;
+    if (p.kind == Plan::NONE) return false;
     return worth > first_command_does(slot, false) * ((now ? 1.0 : 1.2) + (g_roles.hard ? 0 : 0.3));
 }
 
@@ -186,13 +189,17 @@ int role_of(int slot) {
         }
     }
     // the healer keeps half of theirs; against a boss it is there to be spent
-    const double have = (double)actor(slot).currentMP / std::max<int>(1, std::min<int>(actor(slot).maxMP, 999));
-    r.saving[slot] = have < (slot == healer ? 0.5 : 0.25) * (r.boss ? 0.6 : 1) + (r.saving[slot] ? 0.15 : 0);
+    const double most = std::max<int>(1, std::min<int>(actor(slot).maxMP, 999)), keep = (slot == healer ? 0.5 : 0.25) * (r.boss ? 0.6 : 1);
+    r.saving[slot] = actor(slot).currentMP / most < keep + (r.saving[slot] ? 0.15 : 0);
     if (low && first_is_lost(slot, first_command(slot)) && plan_ether(slot, STANCE_AGGRESSIVE, true).kind != Plan::NONE) return STANCE_AGGRESSIVE;
     if (casts_first(slot)) return STANCE_AGGRESSIVE;   // an Attack of theirs saves MP and does little else
     if (r.easy) return STANCE_ATTACK;
-    if (r.saving[slot] && !(r.hard && low && plan_ether(slot, STANCE_AGGRESSIVE, false).kind != Plan::NONE)) return STANCE_ATTACK;
-    return good_magic(slot, r.now[slot] == STANCE_AGGRESSIVE) ? STANCE_AGGRESSIVE : STANCE_ATTACK;
+    const Plan ether = r.hard && low ? plan_ether(slot, STANCE_AGGRESSIVE, false) : Plan{};   // Aggressive drinks it first
+    const int after = ether.kind == Plan::NONE ? 0 : mp_after(slot, ether);
+    if (r.saving[slot] && after / most < keep) return STANCE_ATTACK;   // no Ether, or it would still be saved
+    if (!good_magic(slot, r.now[slot] == STANCE_AGGRESSIVE, after)) return STANCE_ATTACK;
+    r.saving[slot] = false;                    // the Ether is for casting, not to be kept in its turn
+    return STANCE_AGGRESSIVE;
 }
 
 // Why Auto lets a member who could cast attack instead; "": there is nothing to tell.

@@ -404,6 +404,8 @@ int action_target(int slot, const Action &a) {
 #include "auto_stance.h"
 #include "auto_roles.h"
 Plan g_plan;                                   // this turn's, while it is being carried out
+int g_plan_stance = -1;                        // ... and the stance set when it was made
+long long g_loaded_ms = 0;                     // when a state was loaded or auto battle switched on, until the commands are open again
 
 void auto_forget() {
     g_auto_own = g_auto_turn = g_auto_lent = -1;
@@ -470,18 +472,25 @@ Steer plan_step(int st, int slot) {
     return s;
 }
 
+// The Attack or Limit being aimed gets to, or hurts, nobody any more: the last one it could fell meanwhile.
+bool aim_is_lost(int slot) {
+    return g_auto_limit ? g_auto_limit_pick < 3 && !limit_usable(slot, g_auto_limit_pick) : first_is_lost(slot, first_command(slot));
+}
+
 // Its move must not go on: switched off, the player took over, the battle ended, the enemy it was
 // going to can't be chosen any more (it fell), or the one to heal fell (or the fallen one is up again)
 // while the game took no presses.
 bool auto_stop(bool battle) {
     if (!ff7_booster_auto || !battle || player_busy()) return true;
+    const int slot = rd<uint8_t>(k_slot);
+    if (g_auto_own == slot && g_plan_stance != stance_of(slot) && g.goal != G_BACK && g.goal != G_REEL) return true;
     if ((g.goal != G_TARGET && g.goal != G_CONFIRM) || rd<int16_t>(k_state) != 0) return false;
     if (g.goal == G_TARGET && (!(rd<uint16_t>(k_tgt_mask) >> g.a & 1u) || (g.a >= 4 && g.a < 10 && ff7_externals.battle_context && actor(g.a).currentHP <= 0))) return true;
-    return g_plan.kind != Plan::NONE && g_auto_own == rd<uint8_t>(k_slot) && !plan_target_ok(g_plan);
+    return g_auto_own == slot && (g_plan.kind != Plan::NONE ? !plan_target_ok(g_plan) : aim_is_lost(slot));
 }
 
 void auto_tick(bool battle) {
-    if (!ff7_booster_auto || !battle) { auto_reset(); return; }
+    if (!ff7_booster_auto || !battle) { auto_reset(); g_loaded_ms = now_ms(); return; }   // switched on: a window that is open is as a loaded state's
     sent_update();
     roles_tick();
     const int st = rd<int16_t>(k_state), slot = rd<uint8_t>(k_slot);
@@ -499,11 +508,15 @@ void auto_tick(bool battle) {
     }
     if (g.goal != G_NONE) return;
     const bool commands = st >= 1 && st <= 3;  // the command menu (2, 3: the hand on Change, Defend)
+    if (commands || g_player_ms.load() > g_loaded_ms) g_loaded_ms = 0;
+    // the reels of a loaded state: they have to be stopped, whoever started them
+    if (g_loaded_ms && (st == 0x1A || st == 0x1B) && now_ms() - g_loaded_ms >= k_auto_wait_ms) { g_auto_own = slot; g_plan_stance = stance_of(slot); }
     if (commands) {                            // the turn is open (again): what comes next is the player's until it chooses
         g_auto_own = -1;
         g_plan = Plan{};
         if (g_auto_turn == slot) sent_undo(slot); else g_sent[slot] = Sent{};
         if (g_auto_turn != slot) { g_auto_turn = slot; g_auto_tries = g_auto_waited = 0; }
+        else if (g_plan_stance != stance_of(slot)) g_auto_tries = 0;
     }
     if (player_busy()) { g_auto_timer = k_auto_delay; g_auto_tries = 0; return; }
     // already down, with the blow still to be seen: the game is about to close their window
@@ -525,6 +538,7 @@ void auto_tick(bool battle) {
             g_auto_tries++;
         }
         g_auto_own = slot;
+        g_plan_stance = stance_of(slot);
         g_auto_waited = 0;
         g_why[slot] = g_plan.why;
         if (g_plan.kind != Plan::NONE) {
@@ -541,19 +555,26 @@ void auto_tick(bool battle) {
         const unsigned far = weapon_command(first) ? out_of_reach(slot, weapon_elements(slot)) : 0;
         if (first_is_lost(slot, first)) {
             s.goal = G_DEFEND;
-            g_why[slot] = weapon_command(first) && !reaches_nobody(slot, weapon_elements(slot)) ? "can't hurt them" : "can't reach";
+            g_why[slot] = !reaches_nobody(slot, weapon_command(first) ? weapon_elements(slot) : limit_elements(slot, 0)) ? "can't hurt them" : "can't reach";
             ffnx_info("auto battle: slot %d defends, command %u reaches nobody\n", slot, first);
         } else {
             s.goal = G_CMD; s.a = i / 4; s.b = i % 4;
             if (far) ffnx_info("auto battle: slot %d attacks, out of reach: %x\n", slot, far);
         }
     } else if (g_auto_own != slot) {
-        if (g_auto_lent != slot || now_ms() - g_player_ms.load() < k_auto_lent_ms) return;   // the player's own choice
+        // the player's own choice; but a window that a loaded state came with, and nobody touched since, is in the way
+        uint32_t block;
+        const bool loaded = g_loaded_ms && (st == 0 || list_block(st, &block)) && now_ms() - g_loaded_ms >= k_auto_wait_ms;
+        if (!loaded && (g_auto_lent != slot || now_ms() - g_player_ms.load() < k_auto_lent_ms)) return;
         s.goal = G_BACK;
+    } else if (g_plan_stance != stance_of(slot) && st != 0x1A && st != 0x1B) {
+        s.goal = G_BACK;                       // another stance: the turn anew
     } else if (g_plan.kind != Plan::NONE && (st == 0 || st == g_plan.window)) {
         if (st != 0 && auto_wait_for(slot, st == k_win_magic ? 2 : st == k_win_eskill ? 8 : 0)) { g_auto_timer = 1; return; }
         s = plan_step(st, slot);
         if (g_plan.cancel) ffnx_info("auto battle: slot %d gives plan %d up in window %d\n", slot, (int)g_plan.kind, st);
+    } else if (st == 0x18 && first_is_lost(slot, 0x14)) {
+        s.goal = G_BACK;
     } else if (st == 0x18) {
         int last = -1;
         for (int i = 0; i < 8; i++) {
@@ -566,6 +587,8 @@ void auto_tick(bool battle) {
         if (reaching >= 0) last = reaching;
         g_auto_limit_pick = last;
         s.goal = G_LIST; s.a = last; s.state = st;
+    } else if (st == 0 && !g_auto_limit && aim_is_lost(slot)) {
+        s.goal = G_BACK;
     } else if (st == 0 && g_auto_limit) {
         const Cursor chosen = cursor(slot, 0x118);
         if ((int)(chosen.top + chosen.row) != g_auto_limit_pick) {   // the player took another with the controller
@@ -579,8 +602,8 @@ void auto_tick(bool battle) {
         const unsigned mode = rd<uint8_t>(k_tgt_mode), mask = rd<uint16_t>(k_tgt_mask) & 0x3F0u;
         const unsigned near = mask & ~out_of_reach(slot, limit_elements(slot, g_auto_limit_pick));
         const int cur = rd<uint8_t>(k_tgt_actor);
-        s.goal = G_CONFIRM;
-        {
+        s.goal = aim_is_lost(slot) ? G_BACK : G_CONFIRM;
+        if (s.goal == G_CONFIRM) {
             const LimitPick p = limit_pick(slot);
             if (p.i == g_auto_limit_pick) {
                 g_why[slot] = p.kind == LimitPick::HEAL ? p.revives ? "fallen" : "party hurt" : p.kind == LimitPick::CURE ? ill_name(p.cures)
@@ -595,13 +618,13 @@ void auto_tick(bool battle) {
                 }
             }
         }
-        if (!(mode & 4) && (mode & 3) != 1 && cur >= 4 && cur < 10 && near) {
+        if (!(mode & 4) && (mode & 3) != 1 && cur >= 4 && cur < 10 && near && s.goal == G_CONFIRM) {
             const Enemies f = enemies_after(slot);
-            unsigned good = 0;
             const unsigned kind = g_auto_limit_pick < 3 ? rd<uint8_t>(k_limits + k_rec_stride * (uint32_t)slot + 0x1C * (uint32_t)g_auto_limit_pick + 0xE) & 0xFu : 0;
             const uint32_t immune = kind == 1 ? 0x4100 : kind == 2 ? 0x200 : 0;   // takes no physical / magic
-            for (int e = 4; e < 10; e++) if ((near & f.standing) >> e & 1u && !(rd<uint32_t>(at(e, 4)) & immune) && takes_elements(limit_elements(slot, g_auto_limit_pick), e) > 0) good |= 1u << e;
-            if (!good) good = near;
+            unsigned hurt = 0;
+            for (int e = 4; e < 10; e++) if (near >> e & 1u && !(rd<uint32_t>(at(e, 4)) & immune) && takes_elements(limit_elements(slot, g_auto_limit_pick), e) > 0) hurt |= 1u << e;
+            const unsigned good = hurt & f.standing ? hurt & f.standing : hurt ? hurt : near;
             if (!(good >> cur & 1u)) {
                 s.goal = G_TARGET; s.a = -1;
                 for (int e = 4; e < 10; e++) if ((good >> e & 1u) && (s.a < 0 || f.left[e] > f.left[s.a])) s.a = e;
@@ -610,9 +633,8 @@ void auto_tick(bool battle) {
                 const Limit l = limit_at(slot, g_auto_limit_pick);
                 const auto off = [&](int e) { return std::min(limit_does(slot, l, e, f.left[e], 1), (double)f.left[e]); };
                 int to = s.goal == G_TARGET ? s.a : cur;
-                const int before = to;
                 for (int e = 4; e < 10; e++) if ((good >> e & 1u) && off(e) > off(to) * 1.001) to = e;
-                if (to != before) { s.goal = G_TARGET; s.a = to; }
+                s.goal = G_TARGET; s.a = to;   // not just OK: should it fall, auto_stop has to know
             }
         }
     } else if (st == 0) {
@@ -622,7 +644,7 @@ void auto_tick(bool battle) {
             s.goal = G_CONFIRM;
         } else {
             const int cur = rd<uint8_t>(k_tgt_actor);
-            const unsigned near = mask & 0x3F0u & ~out_of_reach(slot, weapon_elements(slot)), to = near ? near : mask;
+            const unsigned near = mask & 0x3F0u & ~out_of_reach(slot, weapon_elements(slot)), to = near ? near : mask & 0x3F0u;
             s.goal = G_TARGET; s.a = weapon_target(slot, to, cur);
             if (s.a < 0) return;               // no enemy to choose: never the party's own side
             const Damage d = weapon_damage(slot, s.a);
@@ -638,19 +660,22 @@ void auto_tick(bool battle) {
 }
 
 // A loaded state: nothing chosen before it counts.
-void auto_after_load(void *) { auto_reset(); picks_reset(); set_goal(Steer{}); }
+void auto_after_load(void *) { auto_reset(); picks_reset(); set_goal(Steer{}); g_loaded_ms = now_ms(); }
 const ff7_savestate_hook g_auto_hook = { "auto-battle", nullptr, nullptr, nullptr, nullptr, auto_after_load };
 struct AutoRegister { AutoRegister() { ff7_savestate_register(&g_auto_hook); } } g_auto_register;
 
 // The panels number the party as the snapshot's list has it, which leaves out the empty places (a gap in the party,
-// one Midgar Zolom has blown out of the battle); the game by its three places, the empty ones too. Both ways, -1: nobody.
+// one Midgar Zolom has blown out of the battle); the game by its three places, the empty ones too. Those who are there but
+// not in the list (Young Cloud and Sephiroth, 9 and 10) come after it, so their turn still shows. Both ways, -1: nobody.
 int panel_place(int slot) {
     const auto *sm = ff7_externals.savemap;
     if (slot < 0 || slot >= 3) return -1;
     if (!sm) return slot;
-    if ((unsigned char)sm->party_members[slot] >= 9) return -1;
+    const auto who = [&](int i) { return (unsigned char)sm->party_members[i]; };
+    if (who(slot) == 0xFF) return -1;
+    const bool listed = who(slot) < 9;
     int n = 0;
-    for (int i = 0; i < slot; i++) n += (unsigned char)sm->party_members[i] < 9;
+    for (int i = 0; i < 3; i++) n += who(i) < 9 ? i < slot || !listed : who(i) != 0xFF && !listed && i < slot;
     return n;
 }
 int from_panel(int place) {

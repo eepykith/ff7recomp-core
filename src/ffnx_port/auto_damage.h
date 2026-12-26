@@ -122,7 +122,8 @@ Damage magic_damage(int slot, int attack, int enemy, bool shared, bool quadra) {
         if (c.statusMask & S_FURY) hit -= hit * 3 / 10;
         sure &= rd<uint8_t>(at(enemy, 0x4D)) <= 5 && hit + (int)c.level - (int)e.level / 2 > 95;
     }
-    double d = 6.0 * (changed(slot, c.magAtk, 1) + c.level) * (512 - std::min(512, changed(enemy, rd<uint16_t>(at(enemy, 0x22)), 3))) * a.power / 8192;
+    const int defence = a.special & 0x400 ? std::min(512, changed(enemy, rd<uint16_t>(at(enemy, 0x22)), 3)) : 0;   // Ultima goes through it (0x5DBC26)
+    double d = 6.0 * (changed(slot, c.magAtk, 1) + c.level) * (512 - defence) * a.power / 8192;
     if (quadra) d /= 2;
     return damage_done(d, e.statusMask, 1u << 17, shared && !quadra && (a.target & 0xC) != 4, takes, sure);
 }
@@ -152,11 +153,11 @@ Enemies enemies_after(int self) {
                 switch (w[k].command) {
                 case 0x01: case 0x11: d = weapon_damage(s, e); break;
                 case 0x18: d = weapon_damage(s, e, true); break;
-                case 0x19: d = weapon_damage(s, e, true); hits = 2; break;
+                case 0x19: d = weapon_damage(s, e); hits = 2; break;
                 case 0x02: case 0x15: case 0x0D: {
                     const int first = w[k].command == 0x0D ? 0x48 : 0;
                     if (first + w[k].attack >= 128) break;
-                    if (!first && (actor(s).statusMask & (S_SILENCE | S_FROG))) break;
+                    if (actor(s).statusMask & (S_SILENCE | S_FROG)) break;
                     if (attack_data(first + w[k].attack).cost > actor(s).currentMP) break;
                     const bool quadra = !first && has_quadra(s, w[k].attack);
                     d = magic_damage(s, first + w[k].attack, e, several, quadra);
