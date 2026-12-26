@@ -133,6 +133,21 @@ int main() {
         m = fresh(0x14); m.reels = 3; run(m, 300);
         check(m.reels == 0 && m.turns == 1, "OK stops each reel");
     }
+    // the gauge fills while OK on Attack isn't taken: that OK opens the Limits instead
+    for (int mode : { 5, 1, 0 }) {     // for the party, for one of them, for an enemy
+        Game m = fresh(1); m.next = mode; if (mode) m.start = 0;
+        if (mode == 1) wr<uint16_t>(k_tgt_mask, 0x0007);
+        m.deaf = true; run(m, 10); command(0, 0x14); m.deaf = false; run(m, 400);
+        check(m.cmd == 0x14 && m.limit == 1 && m.turns == 1 && m.target == (mode ? 0 : 4), "a Limit that got ready while it chose Attack is used");
+    }
+    {
+        Game m = fresh(1); m.reels = 3; m.next = 5; m.start = 0;
+        m.deaf = true; run(m, 10); command(0, 0x14); m.deaf = false; run(m, 400);
+        check(m.reels == 0 && m.turns == 1, "so are the reels");
+        // the player's own Limit list is still the player's
+        m = fresh(0x14); ff7_bm_tap(G_CMD, 0, 0); run(m, 40); pause_over(); run(m, 400);
+        check(st() == 0x18 && m.turns == 0, "the player's own Limit list is left alone");
+    }
     {
         Game m = fresh(1); ff7_bm_player_input(); run(m, 400);
         check(m.oks == 0, "it waits after the player's button");
