@@ -63,7 +63,7 @@ struct Game {
         } else if (st() == 0x18) {
             if (now & PAD_OK) { limit = rd<uint32_t>(cur + 0x118) + rd<uint32_t>(cur + 0x118 + 4); aim(); }
         } else if (st() == 0x1B) {
-            if ((now & PAD_OK) && --reels == 0) aim();
+            if ((now & PAD_OK) && --reels == 0) { turns++; st(-1); }   // the game aims by itself (0x6DA823)
         } else if (st() == 0) {
             if (now & PAD_CANCEL) st(from);
             if ((now & PAD_R1) && (rd<uint16_t>(k_tgt_flags) & 8)) wr<uint8_t>(k_tgt_mode, rd<uint8_t>(k_tgt_mode) ^ 4);
@@ -183,6 +183,11 @@ static bool cast(const Game &m, int window, int i, int target, bool all) {
 }
 static bool ended_in_attack(const Game &m) { return m.turns == 1 && m.cmd == 1 && m.target >= 4; }   // after a list, too
 static bool attacked(const Game &m) { return m.turns >= 1 && m.cmd == 1 && m.target >= 4 && m.list == 0; }
+static bool picked(int slot, Pick::What what, int id, int to) {
+    const Pick &p = g_picks[slot];
+    return now_ms() - p.at < k_pick_ms && p.what == what && p.id == id && p.to == to;
+}
+static bool no_pick(int slot) { return now_ms() - g_picks[slot].at >= k_pick_ms; }
 static void run(Game &m, int frames) { while (frames--) { ff7_bm_tick(); m.frame(); } }
 static void until(Game &m, int state) { for (int i = 0; i < 1000 && st() != state; i++) run(m, 1); check(st() == state, "(the window opened)"); }
 static void pause_over() { g_player_ms = now_ms() - k_auto_wait_ms - 1; }
@@ -553,6 +558,52 @@ int main() {
         check(st() == 1 && m.turns == 0, "a tapped Back out of its list is obeyed");
         m = party(STANCE_AGGRESSIVE); learn(0, 6, FIRE); until(m, 6); ff7_booster_auto = 0; run(m, 400);
         check(st() == 6 && g_pad == 0 && m.turns == 0, "switched off in a list it stops");
+    }
+    {   // what the panels are told it chose
+        auto_reset(); Game m = party(STANCE_ATTACK); run(m, 60);
+        check(m.turns == 1 && picked(0, Pick::COMMAND, 1, m.target), "it tells what it chose: Attack, on whom");
+        check(ff7_bm_json().find(",\"pick\":[{\"who\":0,\"to\":4,\"n\":\"\"}]}") != std::string::npos, "in the snapshot, with the menu closed");
+        g_picks[0].at -= k_pick_ms;
+        check(ff7_bm_json().find("pick") == std::string::npos, "for two seconds");
+        auto_reset(); m = party(STANCE_BALANCED); learn(0, 6, CURE); who[1].currentHP = 100; until(m, 0);
+        check(no_pick(0), "not before the game took it");
+        run(m, 60);
+        check(m.turns == 1 && picked(0, Pick::ATTACK, CURE, 1), "a cure and the one it is for");
+        turn(m, 2); learn(2, 4, MATRA_MAGIC); ff7_booster_stance = STANCE_AGGRESSIVE; run(m, 100);
+        check(picked(2, Pick::ATTACK, 0x52, -2) && picked(0, Pick::ATTACK, CURE, 1), "an Enemy Skill on all of them, beside the other member's");
+        const std::string j = ff7_bm_json();
+        check(j.find("\"pick\":[{\"who\":0,\"to\":1,") != std::string::npos && j.find("},{\"who\":2,\"to\":-2,") != std::string::npos, "both in the snapshot");
+        auto_reset(); m = party(STANCE_AGGRESSIVE); learn(0, 6, FIRE); ethers(7, 3, 2); who[0].currentMP = 9; run(m, 200);
+        check(picked(0, Pick::ITEM, 3, 0), "an Ether on oneself");
+        auto_reset(); m = party(STANCE_ATTACK, 0x14); run(m, 300);
+        check(m.turns == 1 && picked(0, Pick::LIMIT, 0x81, m.target), "a Limit by its name");
+        auto_reset(); m = party(STANCE_ATTACK, 0x14); m.next = 5; run(m, 300);
+        check(m.turns == 1 && picked(0, Pick::LIMIT, 0x81, -1), "one for the party");
+        auto_reset(); m = party(STANCE_ATTACK, 0x14); m.reels = 3; run(m, 600);
+        check(m.turns == 1 && picked(0, Pick::COMMAND, 0x14, -4), "one with reels, without a list: Limit");
+        auto_reset(); m = party(STANCE_ATTACK, 0x14); m.reels = 3; until(m, 0x1B); ff7_bm_player_input(); run(m, 5); m.turns = 0; st(-1); run(m, 30);
+        check(no_pick(0), "not when the player stopped them");
+        auto_reset(); m = party(STANCE_ATTACK, 0x14); until(m, 0x18); wr<uint32_t>(k_cur + 0x118 + 4, 0); ff7_bm_player_input(); run(m, 2);
+        st(0); wr<uint8_t>(k_tgt_mode, 0); wr<uint8_t>(k_tgt_actor, 4); run(m, 5); pause_over(); run(m, 60);
+        check(m.turns == 1 && picked(0, Pick::LIMIT, 0x80, 4), "another Limit the player chose, by its own name");
+        for (int how = 0; how < 3; how++) {    // the game takes the menu away while it takes no presses
+            auto_reset(); m = party(STANCE_ATTACK); until(m, 0); m.deaf = true; run(m, 30);
+            if (how == 0) who[0].statusMask = S_BERSERK;
+            if (how == 1) who[4].currentHP = who[5].currentHP = 0;
+            if (how == 2) wr<uint16_t>(k_tgt_mask, 0x0007);
+            st(-1); run(m, 30);
+            check(m.turns == 0 && no_pick(0), "no choice told when the game closed the menu itself");
+        }
+        auto_reset(); m = party(STANCE_ATTACK); until(m, 0); ff7_bm_tap(G_TARGET, 5, 0); run(m, 60);
+        check(m.turns == 1 && no_pick(0), "the player's own target isn't told as its choice");
+        auto_reset(); m = party(STANCE_ATTACK); until(m, 0); ff7_bm_player_input(); run(m, 2); m.turns = 0; st(-1); run(m, 30);
+        check(no_pick(0), "nor one made with the pad");
+        auto_reset(); m = party(STANCE_ATTACK); until(m, 0); m.deaf = true; run(m, 30); who[0].currentHP = 0; st(-1); run(m, 30);
+        check(no_pick(0), "nor a turn that ended because its member fell");
+        auto_reset(); m = party(STANCE_BALANCED); learn(0, 6, CURE); who[1].currentHP = 100; until(m, 0); who[1].currentHP = 0; run(m, 600);
+        check(ended_in_attack(m) && picked(0, Pick::COMMAND, 1, m.target), "given up for an attack: the attack");
+        ff7_booster_auto = 0; run(m, 2);
+        check(no_pick(0), "nothing once it is off");
     }
     printf(g_failed ? "%d failed\n" : "all passed\n", g_failed);
     return g_failed != 0;

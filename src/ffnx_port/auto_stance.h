@@ -29,7 +29,7 @@ constexpr uint32_t k_attacks = 0xDB9690, k_selectable = 0x9A889A, k_stale = 0x9A
 constexpr uint32_t k_scene_types = 0x9A8E9C;                      // the enemies' records, 0xB8 bytes a type
 constexpr uint32_t k_actors = 0x9AB0DC, k_actor_stride = 0x68;    // +0x26 absorbs, +0x54 takes nothing of (elements)
 constexpr uint32_t S_SILENCE = 1u << 7, S_FROG = 1u << 11, S_PETRIFY = 1u << 14, S_REGEN = 1u << 15,
-                   S_BARRIERS = 3u << 16, S_REFLECT = 1u << 18, S_SHIELD = 1u << 20, S_PEERLESS = 1u << 24,
+                   S_BARRIERS = 3u << 16, S_REFLECT = 1u << 18, S_SHIELD = 1u << 20, S_BERSERK = 1u << 23, S_PEERLESS = 1u << 24,
                    S_RESIST = 1u << 29, S_IMPRISONED = 1u << 31;
 constexpr uint32_t S_HELPLESS = 1u << 2 | 1u << 6 | 1u << 10 | S_PETRIFY | 1u << 25 | S_IMPRISONED;   // asleep, confused, stopped, ..., paralysed
 constexpr int k_ether = 3, k_white_wind = 0x4B;
