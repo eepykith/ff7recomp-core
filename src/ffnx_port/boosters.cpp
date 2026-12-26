@@ -32,7 +32,7 @@ extern "C" {
 int ff7_booster_battle = 0;     // battle enhancement on
 extern int ff7_booster_auto;     // battle_menu.cpp: the party fights by itself ...
 extern int ff7_booster_stance;   // ... and how: 0 attack only, 1 aggressive, 2 balanced, 3 defensive, 4 auto
-extern int ff7_booster_items;    // ... when it uses items: 0 never, 1 against bosses, 2 in any fight
+extern int ff7_booster_items;    // ... when it uses items: 0 never, 1 against bosses and mini-bosses, 2 in any fight
 extern int ff7_booster_items_keep;   // ... and how many of each it leaves
 extern int ff7_booster_stance_of[9];   // ... a character's own, -1 the party's
 int ff7r_always_run = 0;        // field: moving runs, holding run walks (boosters.txt alwaysrun=on, GitHub #72;

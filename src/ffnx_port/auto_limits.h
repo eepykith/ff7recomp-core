@@ -20,20 +20,27 @@
 double rounds_left(int slot);                  // auto_roles.h
 bool is_healer(int slot);
 
-// Does this fight count as a boss's? By the battle's own data: the party can't run by the battle's own word (the escape
-// counter of its setup is 9 or more; the flags at 0x9A8760 and 0x9A88A6 also have the field's, on for some ordinary
-// fights) and one of the enemies is immune to both Death and Slow-numb; or it can't be killed at a stroke and has 100000 HP
-// or more (Emerald, Ruby: one can run from those), but not in the arena, where HP is doubled.
-bool boss_fight() {
+// Does this fight count as a boss's? By the battle's own data:
+//   a boss        the party can't run by the battle's own word (the escape counter of its setup is 9 or more; the flags at
+//                 0x9A8760 and 0x9A88A6 also have the field's, on for some ordinary fights) and one of the enemies is
+//                 immune to both Death and Slow-numb
+//   a mini-boss   one immune to Death with 100 HP or more for each of its levels: Midgar Zolom, Dragon, Behemoth,
+//                 Tonberry, and Emerald and Ruby, which one can run from; Zuu, Harpy and the other ordinary ones immune to
+//                 it have less than half of that. Not in the arena, where HP is doubled, nor once it has fallen.
+enum { NO_BOSS, MINI_BOSS, BOSS };
+int boss_kind() {
     const bool no_run = rd<uint16_t>(0x9A8754) >= 9, arena = rd<uint16_t>(0x9A88A6) & 0x40;
+    int kind = NO_BOSS;
     for (int e = 4; e < 10; e++) {
-        if (rd<uint8_t>(at(e, 8)) == 0xFF || actor(e).maxHP <= 0) continue;
+        const int hp = actor(e).maxHP;
+        if (rd<uint8_t>(at(e, 8)) == 0xFF || hp <= 0) continue;
         const uint32_t immune = rd<uint32_t>(k_actor2 + k_actor2_stride * (uint32_t)e + 0x34);
-        if (no_run && (immune & 0x2001) == 0x2001) return true;
-        if (!arena && (immune & 1) && actor(e).maxHP >= 100000) return true;
+        if (no_run && (immune & 0x2001) == 0x2001) return BOSS;
+        if (!arena && (immune & 1) && actor(e).currentHP > 0 && hp >= 100 * std::max(1, (int)actor(e).level)) kind = MINI_BOSS;
     }
-    return false;
+    return kind;
 }
+bool boss_fight() { return boss_kind() != NO_BOSS; }
 
 bool someone_hurt(int self, int pct) {
     for (int i = 0; i < 3; i++) {
@@ -188,7 +195,7 @@ bool limit_waits(int slot, const LimitPick &p, double spell) {
     const double r = p.kind == LimitPick::DAMAGE ? 0 : rounds_left(slot);
     const bool soon_over = r > 0 && r < 2;
     if (p.kind == LimitPick::LOSES) return is_healer(slot) || soon_over;
-    if (boss_fight() || reels(slot)) return false;
+    if (boss_kind() == BOSS || reels(slot)) return false;        // a mini-boss: kept for the next fight when it is nearly down
     if (p.kind == LimitPick::HELP) return soon_over;
     // one that hits several: when a spell fells one of them as well, and all of them are nearly down
     return p.kind == LimitPick::DAMAGE && p.whole >= p.worth * (p.among > 1 ? 3 : 2) && spell >= p.worth * 0.9 / std::max(1, p.among);

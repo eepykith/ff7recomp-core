@@ -392,6 +392,37 @@ int main() {
         check(own, "the reels and a manipulated enemy's attacks need the game's own");
         wr<uint8_t>(k_slot, 3); check(!ff7_bm_undrawn_window(), "not with nobody's turn"); st(-1);
     }
+    // ---- an empty place in the party: the panels' numbers leave it out ----
+    {
+        const auto has = [](const char *what) { return ff7_bm_json().find(what) != std::string::npos; };
+        const auto party = [](int a, int b, int c) { const int p[3] = { a, b, c }; for (int i = 0; i < 3; i++) g_save.party_members[i] = (char)p[i]; };
+        const auto start = [&](int a, int b, int c) {
+            Game m = fresh(1); ff7_booster_auto = 0; party(a, b, c);
+            for (int i = 0; i < 3; i++) wr<uint8_t>(k_rec + k_rec_stride * i + 0x1B, (uint8_t)(10 + i));
+            wr<uint16_t>(0x9A889E, 4); wr<uint8_t>(k_slot, 2); return m;
+        };
+        Game m = start(0, 3, 2);
+        check(has("\"who\":2") && has("\"lim\":[10,11,12],\"ready\":4"), "a full party: the game's own numbers");
+        m = start(0xFF, 3, 2);         // Cloud blown away
+        check(has("\"who\":1") && has("\"lim\":[11,12,0],\"ready\":2"), "the first gone: the others move up");
+        st(0); wr<uint8_t>(k_tgt_mode, 0); wr<uint16_t>(k_tgt_mask, 0x0036); wr<uint8_t>(k_tgt_actor, 1);
+        check(has("\"cur\":0,\"mode\":0,\"mask\":51"), "so do the targets");
+        wr<uint8_t>(k_tgt_actor, 4); check(has("\"cur\":4"), "the enemies keep theirs");
+        m = start(0, 0xFF, 2); check(has("\"who\":1") && has("\"lim\":[10,12,0]"), "a gap in the middle");
+        m = start(0xFF, 3, 2); wr<uint8_t>(k_slot, 1); check(has("\"who\":0"), "the second place is the first there");
+        const auto to = [](int kind, int a) { Steer s; s.goal = (Goal)kind; s.a = a; s = tapped(s); return s.goal == G_NONE ? -1 : s.a; };
+        check(to(G_TARGET, 0) == 1 && to(G_TARGET, 1) == 2 && to(G_TARGET, 2) == -1 && to(G_TARGET, 5) == 5, "a tapped target is who was tapped");
+        check(to(G_SWITCH, 0) == 1 && to(G_SWITCH, 1) == 2 && to(G_CMD, 0) == 0 && to(G_LIST, 2) == 2, "a switch too, and nothing else changes");
+        // what each is going to do
+        m = start(0xFF, 3, 2); st(-1);
+        for (int i = 0; i < 3; i++) g_picks[i] = Pick{};
+        g_picks[1].told = g_picks[2].told = true; g_picks[1].a.command = 2; g_picks[1].a.targets = 1 << 4; g_picks[2].a.command = 4; g_picks[2].a.targets = 1 << 1;
+        check(has("\"pick\":[{\"who\":0,\"to\":4,") && has("{\"who\":1,\"to\":0,"), "an action by its member's name, and for whom");
+        g_picks[0].told = true; g_picks[2].a.targets = 1; check(has("\"pick\":[{\"who\":0,") && has("{\"who\":1,\"to\":-4,"), "none of, or for, one who is gone");
+        for (Pick &p : g_picks) p = Pick{};
+        party(0, 3, 2); check(to(G_TARGET, 0) == 0 && to(G_SWITCH, 2) == 2, "a full party: as before");
+        st(-1); party(0, 0, 0);
+    }
     // ---- stances ----
     auto &who = g_ctx.actor_vars;
     {
@@ -1104,6 +1135,12 @@ int main() {
         wr<uint16_t>(0x9A8754, 1); check(!boss_fight(), "one that can be run from isn't");
         fight(STANCE_AUTO); wr<uint16_t>(0x9A8754, 9); wr<uint32_t>(k_actor2 + k_actor2_stride * 4 + 0x34, 1); check(!boss_fight(), "nor one only immune to Death");
         who[4].maxHP = 800000; wr<uint16_t>(0x9A8754, 1); check(boss_fight(), "unless with as much HP as the Weapons");
+        const auto mini = [](int level, int hp, uint32_t immune) { who[4].level = level; who[4].maxHP = who[4].currentHP = hp; wr<uint32_t>(k_actor2 + k_actor2_stride * 4 + 0x34, immune); return boss_fight(); };
+        check(mini(26, 4000, 0x2E07CC1) && mini(32, 3500, 1) && mini(45, 7000, 1) && mini(25, 15000, 0x2001), "mini-bosses: Midgar Zolom, Dragon, Behemoth, Tonberry");
+        check(!mini(27, 1200, 1) && !mini(18, 800, 1) && !mini(36, 360, 0x2001) && !mini(42, 2400, 0x2001), "not Zuu, Harpy, a Chocobo, the Mystery Ninja");
+        check(!mini(22, 1500, 0) && !mini(41, 10000, 0), "nor one that can be killed at a stroke");
+        mini(26, 4000, 1); who[4].currentHP = 0; check(!boss_fight(), "nor a mini-boss that has fallen");
+        mini(59, 800000, 0x2001);
         wr<uint16_t>(0x9A88A6, 0x40); check(!boss_fight(), "but not in the arena");
         wr<uint16_t>(0x9A88A6, 0); wr<uint8_t>(at(4, 8), 0xFF); check(!boss_fight(), "an empty place is nobody");
         const auto now = [](int slot) { return ff7_bm_stance_now(slot); };
@@ -1154,6 +1191,12 @@ int main() {
         m = ready(STANCE_AGGRESSIVE); learn(0, 6, FIRE); run(m, 200); check(m.limit == 1, "healthy enemies: used");
         m = ready(STANCE_AGGRESSIVE); learn(0, 6, FIRE); who[4].currentHP = who[5].currentHP = 100; run(m, 200); check(cast(m, 6, FIRE, 4, false), "enemies nearly down: a spell will do");
         m = ready(STANCE_AGGRESSIVE); learn(0, 6, FIRE); who[4].currentHP = who[5].currentHP = 100; boss(); run(m, 200); check(m.limit == 1, "never kept against a boss");
+        const auto behemoth = [](int hp) {
+            who[4].level = 45; who[4].maxHP = 7000; who[4].currentHP = hp; who[5].currentHP = 0;
+            wr<uint32_t>(k_actor2 + k_actor2_stride * 4 + 0x34, 1);
+        };
+        m = ready(STANCE_AGGRESSIVE); learn(0, 6, FIRE); behemoth(31); run(m, 200); check(cast(m, 6, FIRE, 4, false), "but against a mini-boss that is nearly down");
+        m = ready(STANCE_AGGRESSIVE); learn(0, 6, FIRE); behemoth(7000); run(m, 200); check(m.limit == 1, "not one still going strong");
         m = ready(STANCE_AGGRESSIVE); who[4].currentHP = who[5].currentHP = 100; run(m, 200); check(m.limit == 1, "nor with nothing else to do");
         m = ready(STANCE_AGGRESSIVE); learn(0, 6, FIRE); who[4].currentHP = who[5].currentHP = 100; who[0].currentMP = 20; run(m, 200); check(m.limit == 1, "nor with little MP");
         m = ready(STANCE_ATTACK); who[4].currentHP = 100; run(m, 200); check(m.limit == 1 && m.target == 5, "a big one on the healthy enemy");

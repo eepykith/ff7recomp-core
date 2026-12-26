@@ -65,7 +65,7 @@ extern uint32_t kernel2_section_counter;
 extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // src/android
 extern "C" { int ff7_booster_auto = 0; }   // auto battle on (boosters.cpp switches it; off at each start)
 extern "C" { int ff7_booster_stance = 0; } // ... and how it fights (auto_stance.h): 0 attack only, 1 aggressive, 2 balanced, 3 defensive, 4 auto
-extern "C" { int ff7_booster_items = 1; }      // ... when it may use items (auto_items.h): 0 never, 1 against bosses, 2 in any fight
+extern "C" { int ff7_booster_items = 1; }      // ... when it may use items (auto_items.h): 0 never, 1 against bosses and mini-bosses, 2 in any fight
 extern "C" { int ff7_booster_items_keep = 3; } // ... and how many of each it leaves
 extern "C" { int ff7_booster_stance_of[9] = { -1, -1, -1, -1, -1, -1, -1, -1, -1 }; } // ... a character's own (0 Cloud .. 8 Cid); -1: the party's
 
@@ -642,6 +642,30 @@ void auto_after_load(void *) { auto_reset(); picks_reset(); set_goal(Steer{}); }
 const ff7_savestate_hook g_auto_hook = { "auto-battle", nullptr, nullptr, nullptr, nullptr, auto_after_load };
 struct AutoRegister { AutoRegister() { ff7_savestate_register(&g_auto_hook); } } g_auto_register;
 
+// The panels number the party as the snapshot's list has it, which leaves out the empty places (a gap in the party,
+// one Midgar Zolom has blown out of the battle); the game by its three places, the empty ones too. Both ways, -1: nobody.
+int panel_place(int slot) {
+    const auto *sm = ff7_externals.savemap;
+    if (slot < 0 || slot >= 3) return -1;
+    if (!sm) return slot;
+    if ((unsigned char)sm->party_members[slot] >= 9) return -1;
+    int n = 0;
+    for (int i = 0; i < slot; i++) n += (unsigned char)sm->party_members[i] < 9;
+    return n;
+}
+int from_panel(int place) {
+    for (int s = 0; s < 3; s++) if (place >= 0 && panel_place(s) == place) return s;
+    return -1;
+}
+// A tap's own numbers to the game's; one for somebody who is not there does nothing.
+Steer tapped(Steer s) {
+    if (s.goal == G_SWITCH || (s.goal == G_TARGET && s.a < 3)) {
+        s.a = from_panel(s.a);
+        if (s.a < 0) s.goal = G_NONE;
+    }
+    return s;
+}
+
 }  // namespace
 
 // The player pressed something: a button or the stick (the app's pad source), or a tap on the
@@ -654,7 +678,7 @@ extern "C" int ff7_bm_stance_now(int slot) { return stance_of(slot) == STANCE_AU
 // From CompanionView (any thread): kind 1 command (a column, b row), 2 Change, 3 Defend,
 // 4 list entry (a index, b the window it was tapped in), 5 target (a actor), 6 Back,
 // 8 switch to party slot a (Triangle, once per ready member in between), 9 OK on the targets
-// as they are aimed (one, a whole side or everyone).
+// as they are aimed (one, a whole side or everyone). The party's by their places in the snapshot's list.
 extern "C" void ff7_bm_tap(int kind, int a, int b) {
     Steer s;
     s.goal = (Goal)kind; s.a = a; s.b = b; s.state = b;
@@ -699,18 +723,26 @@ std::string ff7_bm_json() {
     const int slot = rd<uint8_t>(k_slot);
     std::string j = "\"bm\":{";
     char b[256];
-    snprintf(b, sizeof b, "\"st\":%d,\"who\":%d", st, slot < 3 ? slot : -1);
+    snprintf(b, sizeof b, "\"st\":%d,\"who\":%d", st, panel_place(slot));
     j += b;
     // the battle's Limit gauges as drawn (the record's +0x1B; the savemap's is the last battle's)
     // and the party's "Limit ready" bits (0x9A889E, set by 0x4375CE: 1 << slot)
-    snprintf(b, sizeof b, ",\"lim\":[%u,%u,%u],\"ready\":%u", rd<uint8_t>(k_rec + 0x1B), rd<uint8_t>(k_rec + k_rec_stride + 0x1B),
-             rd<uint8_t>(k_rec + 2 * k_rec_stride + 0x1B), rd<uint16_t>(0x9A889E) & 7u);
+    unsigned lim[3] = {}, ready = 0;
+    for (int s = 0; s < 3; s++) {
+        const int p = panel_place(s);
+        if (p < 0) continue;
+        lim[p] = rd<uint8_t>(k_rec + k_rec_stride * (uint32_t)s + 0x1B);
+        ready |= (rd<uint16_t>(0x9A889E) >> s & 1u) << p;
+    }
+    snprintf(b, sizeof b, ",\"lim\":[%u,%u,%u],\"ready\":%u", lim[0], lim[1], lim[2], ready);
     j += b;
     // what each member is going to do (Pick)
     bool some = false;
     for (int i = 0; i < 3; i++) {
-        if (!g_picks[i].told) continue;
-        snprintf(b, sizeof b, "%s{\"who\":%d,\"to\":%d,\"n\":", some ? "," : ",\"pick\":[", i, action_target(i, g_picks[i].a));
+        if (!g_picks[i].told || panel_place(i) < 0) continue;
+        int to = action_target(i, g_picks[i].a);
+        if (to >= 0 && to < 3 && (to = panel_place(to)) < 0) to = -4;
+        snprintf(b, sizeof b, "%s{\"who\":%d,\"to\":%d,\"n\":", some ? "," : ",\"pick\":[", panel_place(i), to);
         j += b;
         esc_append(j, action_name(i, g_picks[i].a));
         if (!g_picks[i].why.empty()) { j += ",\"why\":"; esc_append(j, g_picks[i].why); }
@@ -796,8 +828,12 @@ std::string ff7_bm_json() {
         j += "]}";
     }
     if (st == 0) {
-        snprintf(b, sizeof b, ",\"tgt\":{\"cur\":%u,\"mode\":%u,\"mask\":%u,\"flags\":%u,\"far\":%u}", rd<uint8_t>(k_tgt_actor), rd<uint8_t>(k_tgt_mode),
-                 rd<uint16_t>(k_tgt_mask), rd<uint16_t>(k_tgt_flags), aimed_out_of_reach(slot));
+        const unsigned aimed = rd<uint8_t>(k_tgt_actor), can = rd<uint16_t>(k_tgt_mask);
+        const int cur = aimed < 3 ? panel_place((int)aimed) : (int)aimed;
+        unsigned mask = can & ~7u;
+        for (int s = 0; s < 3; s++) if ((can >> s & 1u) && panel_place(s) >= 0) mask |= 1u << panel_place(s);
+        snprintf(b, sizeof b, ",\"tgt\":{\"cur\":%d,\"mode\":%u,\"mask\":%u,\"flags\":%u,\"far\":%u}", cur, rd<uint8_t>(k_tgt_mode), mask, rd<uint16_t>(k_tgt_flags),
+                 aimed_out_of_reach(slot));
         j += b;
     }
     if (g.goal != G_NONE && !g.by_auto) j += ",\"busy\":1";
@@ -827,7 +863,7 @@ extern "C" void ff7_bm_tick() {
             if (g_tap_new) {                      // the turn is the player's now
                 g_tap_new = false;
                 auto_hand_over(rd<int16_t>(k_state), rd<uint8_t>(k_slot));
-                set_goal(g_tap);
+                set_goal(tapped(g_tap));
                 g_auto_own = -1;
             }
         }
