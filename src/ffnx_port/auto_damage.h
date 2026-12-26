@@ -91,6 +91,22 @@ Damage weapon_damage(int slot, int enemy, bool all = false) {
     return damage_done(d, e.statusMask, 1u << 16, all, takes, sure);
 }
 
+// One hit of a Limit of a member's (auto_limits.h has its row): as weapon_damage, with what is its own. It can't miss.
+Damage limit_damage(int slot, int enemy, int power, unsigned elements, unsigned special, bool shared) {
+    const auto &c = actor(slot), &e = actor(enemy);
+    const uint32_t state = rd<uint32_t>(at(enemy, 4));
+    const double takes = takes_elements(elements, enemy);
+    if (!(special & 1) || takes <= 0 || (state & 0x4100) || (e.statusMask & (S_PETRIFY | S_PEERLESS)) || (c.statusMask & S_SMALL)) return {};
+    const int a = changed(slot, rd<uint8_t>(at(slot, 0xD)), 0), level = c.level;
+    const int defence = special & 0x400 ? std::min(512, changed(enemy, rd<uint16_t>(at(enemy, 0x20)), 2)) : 0;
+    double d = (double)(a + (a + level) / 32 * (a * level / 32)) * (512 - defence) * power / 8192;
+    if (!(special & 0x2000)) d *= 2;
+    if (state & 0x20) d /= 2;
+    if (c.statusMask & S_FROG) d /= 4;
+    d = d * std::min<int>(8, rd<uint8_t>(at(enemy, 0x12))) / 8;
+    return damage_done(d, e.statusMask, 1u << 16, shared, takes, true);
+}
+
 // One cast of an attack spell; shared: at more than one of them. quadra: the first of its four casts.
 Damage magic_damage(int slot, int attack, int enemy, bool shared, bool quadra) {
     const auto &c = actor(slot), &e = actor(enemy);
@@ -145,6 +161,17 @@ Enemies enemies_after(int self) {
                     const bool quadra = !first && has_quadra(s, w[k].attack);
                     d = magic_damage(s, first + w[k].attack, e, several, quadra);
                     if (quadra) d.sure &= !(f.up & (f.up - 1));   // each cast goes to any of them
+                    break;
+                }
+                case 0x14: {
+                    // sure on one enemy, or on all; not when each hit goes to any of them (Meteorain), nor the reels
+                    int i = 0;
+                    while (i < 3 && rd<uint8_t>(k_rec + k_rec_stride * (uint32_t)s + 0xAC + (uint32_t)i) != w[k].attack) i++;
+                    const uint32_t q = k_limits + k_rec_stride * (uint32_t)s + 0x1C * (uint32_t)i;
+                    if (i == 3 || reels(s) || (rd<uint8_t>(q + 0xE) & 0xF) != 1 || ((rd<uint8_t>(q + 0xC) & 0x80) && !alone)) break;
+                    d = limit_damage(s, e, rd<uint8_t>(q + 0xF), limit_elements(s, i), rd<uint16_t>(q + 0x1A), several && !(rd<uint8_t>(q + 0xC) & 0x80));
+                    if (!rd<uint8_t>(q + 0xF)) d = {};
+                    if (!rd<uint8_t>(q + 0x12)) hits = std::max<int>(1, rd<uint8_t>(q + 0x13));
                     break;
                 }
                 default: break;
