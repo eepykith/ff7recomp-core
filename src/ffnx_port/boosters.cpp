@@ -30,6 +30,8 @@ extern "C" {
 
 extern "C" {
 int ff7_booster_battle = 0;     // battle enhancement on
+extern int ff7_booster_auto;     // battle_menu.cpp: the party fights by itself ...
+extern int ff7_booster_stance;   // ... and how: 0 attack only, 1 aggressive, 2 balanced, 3 defensive
 int ff7r_always_run = 0;        // field: moving runs, holding run walks (boosters.txt alwaysrun=on, GitHub #72;
                                 // read by FFNx ff7/field/model.cpp, tools/ffnx_edit_android.py)
 void ff7_platform_pad_autofire(int on);   // src/android: confirm held repeats (GitHub #33)
@@ -186,6 +188,9 @@ void read_defaults() {
             gamehacks.companionSetBattles(std::strcmp(val, "off") != 0);
         } else if (!std::strcmp(key, "battle")) {
             ff7_booster_battle = !std::strcmp(val, "on");
+        } else if (!std::strcmp(key, "stance")) {
+            const int n = std::atoi(val);
+            if (n >= 0 && n <= 3) ff7_booster_stance = n;   // auto battle's (auto_stance.h); auto battle itself starts off
         } else if (!std::strcmp(key, "frameskip")) {
             g_frameskip = std::strcmp(val, "off") != 0;
         } else if (!std::strcmp(key, "catchup")) {
@@ -244,8 +249,6 @@ void ff7_boosters_toggle_battle() {
     show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Battle enhancement: %s", ff7_booster_battle ? "ON" : "OFF");
 }
 
-extern "C" int ff7_booster_auto;   // battle_menu.cpp: the party attacks by itself
-
 extern "C" void ff7_boosters_command(int cmd) {
     switch (cmd) {
     case 1: {   // speed, by Settings > Game boosters > Speed button (g_speed_steps)
@@ -272,6 +275,12 @@ extern "C" void ff7_boosters_command(int cmd) {
         ff7_booster_auto = !ff7_booster_auto;
         show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Auto battle: %s", ff7_booster_auto ? "ON" : "OFF");
         break;
+    case 10: case 11: case 12: case 13: {   // auto battle's stance
+        static const char *const names[4] = { "Attack only", "Aggressive", "Balanced", "Defensive" };
+        ff7_booster_stance = cmd - 10;
+        show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Auto battle stance: %s", names[ff7_booster_stance]);
+        break;
+    }
     default: break;
     }
 }

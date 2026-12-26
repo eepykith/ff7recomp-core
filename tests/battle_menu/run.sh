@@ -5,6 +5,6 @@
 set -euo pipefail
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/build/tests"; mkdir -p "$OUT"
-c++ -std=c++20 -O1 -Wall -Wno-unused-function -I"$ROOT/tests/battle_menu/stubs" -I"$ROOT/src/ffnx_port" \
+c++ -std=c++20 -O1 -Wall -Wno-unused-function -I"$ROOT/tests/battle_menu/stubs" -I"$ROOT/src/ffnx_port" -I"$ROOT/src/host" \
   "$ROOT/tests/battle_menu/battle_menu_test.cpp" -o "$OUT/battle_menu_test"
 exec "$OUT/battle_menu_test"

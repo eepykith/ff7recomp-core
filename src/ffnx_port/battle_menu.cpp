@@ -52,16 +52,19 @@ extern "C" {
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <vector>
 #include "common.h"
 #include "globals.h"
 #include "ff7.h"
 #include "log.h"
 #include "ff7_text_utf8.h"
+#include "ff7_savestate.h"
 
 extern char *kernel2_sections[20];
 extern uint32_t kernel2_section_counter;
 extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // src/android
 extern "C" { int ff7_booster_auto = 0; }   // auto battle on (boosters.cpp switches it; off at each start)
+extern "C" { int ff7_booster_stance = 0; } // ... and how it fights (auto_stance.h): 0 attack only, 1 aggressive, 2 balanced, 3 defensive
 
 namespace {
 
@@ -273,6 +276,9 @@ bool jump_cursor(int slot, uint32_t block, int col, int row, int list_row) {
 // there, and the last learned one of the list is used. It sets the goals a tap sets, so it is the
 // game's own menu that is used. The player comes first: any button, stick or tap ends its move, it
 // waits k_auto_wait_ms after the last one, and it never touches a choice it didn't start.
+// With a stance (auto_stance.h) a turn may go to a spell or an Ether instead: a Plan, made when the
+// commands open, checked again in its list and on its target, and given up (back to the commands,
+// after k_auto_plans of them the plain attack) when it can't be done any more.
 constexpr long long k_auto_wait_ms = 3000;
 constexpr int k_auto_delay = 6;                // frames between two of its moves: the windows open and close
 constexpr int k_auto_reel = 20;                // ... and between two reels
@@ -280,31 +286,110 @@ std::atomic<long long> g_player_ms{ -1000000 };
 int g_auto_own = -1;                           // the party slot whose command it chose, until the turn is over
 bool g_auto_limit;                             // ... and that command was Limit
 int g_auto_timer, g_auto_closed;
+constexpr int k_auto_plans = 2, k_auto_steps = 6, k_auto_stale = 60;
+constexpr long long k_sent_ms = 60000;         // a chosen action has happened by then, whatever is seen of it
+constexpr long long k_land_ms = 4000;          // ... and this long after its MP was paid
+constexpr long long k_auto_lent_ms = 10000;    // a list of its own the player took over and left: back to the commands
+int g_auto_turn = -1, g_auto_tries, g_auto_waited;   // whose turn it is, the plans made for it, frames waited for the menu
+int g_auto_lent = -1, g_auto_lent_list;        // the slot whose list or targets the player took over from a plan, and the list
 
 long long now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 bool player_busy() { return now_ms() - g_player_ms.load() < k_auto_wait_ms; }
 
-// Its move must not go on: switched off, the player took over, the battle ended, or the enemy it
-// was going to can't be chosen any more (it fell).
+#include "auto_stance.h"
+Plan g_plan;                                   // this turn's, while it is being carried out
+
+void auto_forget() {
+    g_auto_own = g_auto_turn = g_auto_lent = -1;
+    g_plan = Plan{};
+}
+void auto_reset() {
+    auto_forget();
+    for (int i = 0; i < 3; i++) { g_sent[i] = Sent{}; g_guarded[i] = false; }
+}
+// The player touched something while a plan's spell or item was being chosen: what they choose now is
+// theirs (it may be another spell, or another target), until the commands are open again.
+void auto_hand_over(int st, int slot) {
+    if (slot >= 3 || g_auto_own != slot || g_plan.kind == Plan::NONE || (st != 0 && st != g_plan.window)) return;
+    g_auto_own = -1;
+    g_auto_lent = slot; g_auto_lent_list = g_plan.window;
+    g_plan = Plan{};
+    sent_undo(slot);
+}
+// The game has not brought these entries up to date yet; not for ever, should a mod never do it.
+bool auto_wait_for(int slot, unsigned bit) { return stale(slot, bit) && ++g_auto_waited < k_auto_stale; }
+
+// The plan's next step in the window that is open (its list, or the targets).
+Steer plan_step(int st, int slot) {
+    Steer s;
+    s.by_auto = true;
+    if (!g_plan.cancel) {
+        if (++g_plan.steps > k_auto_steps || !plan_target_ok(g_plan)) g_plan.cancel = true;
+        else if (st != 0) g_plan.cancel = !plan_entry_ok(slot, g_plan);
+    }
+    if (!g_plan.cancel && st != 0) { s.goal = G_LIST; s.a = g_plan.index; s.state = st; return s; }
+    if (!g_plan.cancel) {
+        const unsigned mode = rd<uint8_t>(k_tgt_mode), mask = rd<uint16_t>(k_tgt_mask), flags = rd<uint16_t>(k_tgt_flags);
+        const bool enemies = g_plan.kind == Plan::OFFENSE;
+        const unsigned side = enemies ? 2 : 1;
+        int to = g_plan.target;
+        if (enemies && g_plan.all && !(mask >> to & 1u)) {   // it fell; for one enemy: a new plan (the next may absorb it)
+            to = -1;
+            for (int a = 4; a < 10 && to < 0; a++) if (mask >> a & 1u) to = a;
+        }
+        if (to < 0 || !(mask >> to & 1u) || ((mode & 3) ? (mode & 3) != side : (mode & 4) != 0)) g_plan.cancel = true;
+        else {
+            const bool several = mode & 4;
+            if (several && (g_plan.all || !(flags & 8))) s.goal = G_CONFIRM;
+            else { s.goal = G_TARGET; s.a = to; }
+            Sent &o = g_sent[slot];            // the others count on it from here
+            const bool guarded = o.plan.kind == Plan::NONE ? g_guarded[slot] : o.guarded;   // again, when OK wasn't taken
+            o = Sent{};
+            o.guarded = guarded;
+            o.plan = g_plan; o.until = now_ms() + k_sent_ms; o.mp = actor(slot).currentMP;
+            for (int i = 0; i < 3; i++) o.hp[i] = actor(i).currentHP;
+            if (!several) o.plan.members &= 1u << to;
+            g_guarded[slot] = g_plan.kind == Plan::SUPPORT;
+            return s;
+        }
+    }
+    s.goal = G_BACK;
+    return s;
+}
+
+// Its move must not go on: switched off, the player took over, the battle ended, the enemy it was
+// going to can't be chosen any more (it fell), or the one to heal fell (or the fallen one is up again)
+// while the game took no presses.
 bool auto_stop(bool battle) {
     if (!ff7_booster_auto || !battle || player_busy()) return true;
-    return g.goal == G_TARGET && rd<int16_t>(k_state) == 0 && !(rd<uint16_t>(k_tgt_mask) >> g.a & 1u);
+    if ((g.goal != G_TARGET && g.goal != G_CONFIRM) || rd<int16_t>(k_state) != 0) return false;
+    if (g.goal == G_TARGET && !(rd<uint16_t>(k_tgt_mask) >> g.a & 1u)) return true;
+    return g_plan.kind != Plan::NONE && g_auto_own == rd<uint8_t>(k_slot) && !plan_target_ok(g_plan);
 }
 
 void auto_tick(bool battle) {
-    if (!ff7_booster_auto || !battle) { g_auto_own = -1; return; }
+    if (!ff7_booster_auto || !battle) { auto_reset(); return; }
+    sent_update();
     const int st = rd<int16_t>(k_state), slot = rd<uint8_t>(k_slot);
     // nobody choosing; not at once, a window may close for a few frames before the next opens (the reels)
-    if (st < 0 || slot >= 3) { if (++g_auto_closed > 10) g_auto_own = -1; return; }
+    if (st < 0 || slot >= 3) { g_auto_lent = -1; if (++g_auto_closed > 10) auto_forget(); return; }
     g_auto_closed = 0;
     // a window its own choices never open (a manipulated enemy's attacks, a list): what follows is the player's
-    if (st >= 4 && st != 0x18 && st != 0x1A && st != 0x1B) g_auto_own = -1;
+    const bool own_list = g_auto_own == slot && g_plan.kind != Plan::NONE && st == g_plan.window;
+    if (st >= 4 && st != 0x18 && st != 0x1A && st != 0x1B && !own_list) g_auto_own = -1;
+    if (st != 0 && st != g_auto_lent_list) g_auto_lent = -1;   // the commands again, or a window no plan opened
+    if (player_busy()) auto_hand_over(st, slot);
     if (g.goal != G_NONE) return;
     const bool commands = st >= 1 && st <= 3;  // the command menu (2, 3: the hand on Change, Defend)
-    if (commands) g_auto_own = -1;             // the turn is open again: what comes next is the player's until it chooses
-    if (player_busy()) { g_auto_timer = k_auto_delay; return; }
+    if (commands) {                            // the turn is open (again): what comes next is the player's until it chooses
+        g_auto_own = -1;
+        g_plan = Plan{};
+        if (g_auto_turn == slot) sent_undo(slot); else g_sent[slot] = Sent{};
+        if (g_auto_turn != slot) { g_auto_turn = slot; g_auto_tries = g_auto_waited = 0; }
+    }
+    if (player_busy()) { g_auto_timer = k_auto_delay; g_auto_tries = 0; return; }
     if (--g_auto_timer > 0) return;
     g_auto_timer = k_auto_delay;
     Steer s;
@@ -314,11 +399,31 @@ void auto_tick(bool battle) {
         int i = 0;
         while (i < 16 && rd<uint8_t>(cmds + 6 * i) == 0xFF) i++;
         if (i == 16) return;
+        if (ff7_booster_stance != STANCE_ATTACK && g_auto_tries < k_auto_plans) {
+            if (auto_wait_for(slot, 1)) { g_auto_timer = 1; return; }
+            g_plan = plan_turn(slot, ff7_booster_stance, rd<uint8_t>(cmds + 6 * i) == 0x14);
+            g_auto_tries++;
+        }
         g_auto_own = slot;
+        g_auto_waited = 0;
+        if (g_plan.kind != Plan::NONE) {
+            g_auto_limit = false;
+            s.goal = G_CMD; s.a = g_plan.command / 4; s.b = g_plan.command % 4;
+            ffnx_info("auto battle: slot %d, plan %d: window %d entry %d (%d), target %d%s\n", slot, (int)g_plan.kind, g_plan.window,
+                      g_plan.index, g_plan.id, g_plan.target, g_plan.all ? " and all" : "");
+            set_goal(s);
+            return;
+        }
+        g_guarded[slot] = false;
         g_auto_limit = rd<uint8_t>(cmds + 6 * i) == 0x14;
         s.goal = G_CMD; s.a = i / 4; s.b = i % 4;
     } else if (g_auto_own != slot) {
-        return;                                // the player's own choice
+        if (g_auto_lent != slot || now_ms() - g_player_ms.load() < k_auto_lent_ms) return;   // the player's own choice
+        s.goal = G_BACK;
+    } else if (g_plan.kind != Plan::NONE && (st == 0 || st == g_plan.window)) {
+        if (st != 0 && auto_wait_for(slot, st == k_win_magic ? 2 : st == k_win_eskill ? 8 : 0)) { g_auto_timer = 1; return; }
+        s = plan_step(st, slot);
+        if (g_plan.cancel) ffnx_info("auto battle: slot %d gives plan %d up in window %d\n", slot, (int)g_plan.kind, st);
     } else if (st == 0x18) {
         int last = -1;
         for (int i = 0; i < 8; i++) {
@@ -350,6 +455,11 @@ void auto_tick(bool battle) {
     }
     set_goal(s);
 }
+
+// A loaded state: nothing chosen before it counts.
+void auto_after_load(void *) { auto_reset(); set_goal(Steer{}); }
+const ff7_savestate_hook g_auto_hook = { "auto-battle", nullptr, nullptr, nullptr, nullptr, auto_after_load };
+struct AutoRegister { AutoRegister() { ff7_savestate_register(&g_auto_hook); } } g_auto_register;
 
 }  // namespace
 
@@ -498,7 +608,12 @@ extern "C" void ff7_bm_tick() {
         if (g_hand.used && !battle) g_hand.clear();   // a new battle, a new layout
         {
             std::lock_guard<std::mutex> lk(g_tap_lock);
-            if (g_tap_new) { g_tap_new = false; set_goal(g_tap); g_auto_own = -1; }   // the turn is the player's now
+            if (g_tap_new) {                      // the turn is the player's now
+                g_tap_new = false;
+                auto_hand_over(rd<int16_t>(k_state), rd<uint8_t>(k_slot));
+                set_goal(g_tap);
+                g_auto_own = -1;
+            }
         }
         if (s.goal != G_NONE && !s.by_auto) ff7_bm_player_input();   // the 3 s count from when a tap is done
         else if (s.goal != G_NONE && auto_stop(battle)) set_goal(Steer{});
