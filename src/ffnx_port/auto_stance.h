@@ -6,10 +6,11 @@
 //   Balanced     revive, heal below half HP, then Limit or Attack
 //   Defensive    revive, heal below 70 %, Barrier / MBarrier, Regen, then Limit or Attack; never two
 //                turns of barriers in a row, so it still attacks
+//   Aerith, in all four: an attack spell wherever another would Attack, while she can cast any
 //
 // Only what the character has is used: Magic and Enemy Skill, by what the game's attack data says a
 // spell does (so a mod's spells count as what they became), never items but Ether, on oneself, when
-// MP is low. Attack spells and barriers stop there too, so what is left is for healing. Summons,
+// MP is low. Attack spells (not Aerith's) and barriers stop there too, so what is left is for healing. Summons,
 // W-Magic and Turbo Ethers are left to the player.
 //
 // The attack data as the battle uses it (1.02 US): 0xDB9690, 0x1C bytes an attack (0x437814 reads
@@ -344,7 +345,11 @@ double enemy_takes(const Spell &s, int enemy) {
     return weak && takes == 1 ? 2 : takes;
 }
 
-Plan plan_offense(int slot) {
+// Aerith: her magic is strong and her Attack weak.
+bool casts_first(int slot) { return ff7_externals.savemap && (unsigned char)ff7_externals.savemap->party_members[slot] == 3; }
+
+// least: how much of its damage an enemy must take for a spell to be worth a turn
+Plan plan_offense(int slot, double least = 1) {
     const unsigned mask = rd<uint16_t>(k_selectable);
     Best best;
     each_spell(slot, [&](const Spell &s) {
@@ -357,10 +362,10 @@ Plan plan_offense(int slot) {
             if (!(mask >> i & 1u) || actor(i).currentHP <= 0) continue;
             const double t = enemy_takes(s, i);
             if (!near) near = group_of(i);
-            if (near >> i & 1u) { n++; total += t; bad |= t < 1; }
+            if (near >> i & 1u) { n++; total += t; bad |= t < least; }
             if (t > top) { top = t; who = i; }
         }
-        if (who < 0 || top < 1) return;
+        if (who < 0 || top < least) return;
         if (s.one) best.add(to_plan(s, who, false), s.data.power * top, s.cost);
         if (s.several && !bad) best.add(to_plan(s, who, true), s.data.power * (n > 1 ? total * 2 / 3 : total), s.cost);
     });
@@ -373,8 +378,8 @@ Plan plan_ether(int slot, int stance) {
     if (actor(slot).statusMask & (S_SILENCE | S_FROG)) return Plan{};
     bool useful = false;
     each_spell(slot, [&](const Spell &s) {
-        const bool wanted = stance == STANCE_AGGRESSIVE ? s.kind == Plan::OFFENSE
-                          : s.kind == Plan::HEAL || s.kind == Plan::REVIVE || (stance == STANCE_DEFENSIVE && s.kind == Plan::SUPPORT);
+        const bool wanted = s.kind == Plan::OFFENSE ? stance == STANCE_AGGRESSIVE || casts_first(slot)
+                          : stance == STANCE_AGGRESSIVE ? false : s.kind == Plan::HEAL || s.kind == Plan::REVIVE || (stance == STANCE_DEFENSIVE && s.kind == Plan::SUPPORT);
         const bool sealed = command_blocked(slot, s.command) && (int)s.cost <= (int)actor(slot).currentMP;
         if (wanted && !sealed && (int)s.cost <= (int)actor(slot).maxMP) useful = true;
     });
@@ -392,11 +397,13 @@ Plan plan_ether(int slot, int stance) {
 
 // The turn of the member in `slot`; NONE: the first command, as Attack only does.
 Plan plan_turn(int slot, int stance, bool limit_ready) {
-    if (stance <= STANCE_ATTACK || stance >= STANCE_COUNT || !ff7_externals.battle_context || !in_party(slot)) return Plan{};
+    if (stance < STANCE_ATTACK || stance >= STANCE_COUNT || !ff7_externals.battle_context || !in_party(slot)) return Plan{};
+    const bool caster = casts_first(slot);
+    if (stance == STANCE_ATTACK && !caster) return Plan{};
     const bool low = low_mp(slot);
     Plan p;
     bool dry = false;
-    if (stance != STANCE_AGGRESSIVE) {
+    if (stance > STANCE_AGGRESSIVE) {
         p = plan_care(slot, stance == STANCE_DEFENSIVE ? 70 : 50, &dry);
         if (p.kind != Plan::NONE) return p;
         if (dry && (p = plan_ether(slot, stance)).kind != Plan::NONE) return p;
@@ -406,8 +413,13 @@ Plan plan_turn(int slot, int stance, bool limit_ready) {
         }
     }
     if (limit_ready) return Plan{};
-    if (low) return plan_ether(slot, stance);
-    return stance == STANCE_AGGRESSIVE ? plan_offense(slot) : Plan{};
+    if (low && stance != STANCE_ATTACK) {
+        p = plan_ether(slot, stance);
+        if (p.kind != Plan::NONE || !caster) return p;
+    }
+    if (stance != STANCE_AGGRESSIVE && !caster) return Plan{};
+    p = plan_offense(slot);
+    return p.kind == Plan::NONE && caster ? plan_offense(slot, 0.5) : p;
 }
 
 // The list is open: is the entry still what was chosen, and does the game let it be used?

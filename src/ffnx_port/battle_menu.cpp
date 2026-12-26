@@ -477,7 +477,7 @@ void auto_tick(bool battle) {
         int i = 0;
         while (i < 16 && rd<uint8_t>(cmds + 6 * i) == 0xFF) i++;
         if (i == 16) return;
-        if (ff7_booster_stance != STANCE_ATTACK && g_auto_tries < k_auto_plans) {
+        if ((ff7_booster_stance != STANCE_ATTACK || casts_first(slot)) && g_auto_tries < k_auto_plans) {
             if (auto_wait_for(slot, 1)) { g_auto_timer = 1; return; }
             g_plan = plan_turn(slot, ff7_booster_stance, rd<uint8_t>(cmds + 6 * i) == 0x14);
             g_auto_tries++;

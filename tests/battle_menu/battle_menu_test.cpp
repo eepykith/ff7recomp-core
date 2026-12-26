@@ -561,6 +561,40 @@ int main() {
         m = party(STANCE_AGGRESSIVE); learn(0, 6, FIRE); until(m, 6); ff7_booster_auto = 0; run(m, 400);
         check(st() == 6 && g_pad == 0 && m.turns == 0, "switched off in a list it stops");
     }
+    {   // Aerith: magic wherever another would Attack
+        const auto aerith = [&](int stance, int first = 1) { Game m = party(stance, first); g_save.party_members[0] = 3; g_save.chars[3] = g_save.chars[0]; return m; };
+        for (int stance = 0; stance < STANCE_COUNT; stance++) {
+            Game m = aerith(stance); learn(0, 6, FIRE); learn(0, 6, FIRE3); run(m, 300);
+            check(cast(m, 6, FIRE3, 4, false), "Aerith casts her best attack spell in every stance");
+            m = aerith(stance); learn(0, 6, FIRE); learn(0, 6, FIRE3); who[0].currentMP = 10; run(m, 300);
+            check(cast(m, 6, FIRE, 4, false), "with little MP left, the one she can still pay");
+            m = aerith(stance); learn(0, 6, FIRE); takes(0, 0, 4); takes(1, 0, 4); run(m, 300);
+            check(m.list == 6 && m.entry == FIRE, "one the enemies half resist, too");
+            m = aerith(stance); learn(0, 6, FIRE); takes(0, 0, 4); takes(1, 0, 4); learn(0, 6, ICE); run(m, 300);
+            check(m.entry == ICE, "but not when another isn't resisted");
+            m = aerith(stance); learn(0, 6, FIRE); takes(0, 0, 6); takes(1, 0, 6); g_ctx.actor_vars[5].index = 0; run(m, 300);
+            check(attacked(m), "Attack when they absorb all she has");
+            m = aerith(stance); learn(0, 6, FIRE); who[0].currentMP = 3; run(m, 300);
+            check(attacked(m), "when she can pay for none");
+            m = aerith(stance); learn(0, 6, FIRE); who[0].statusMask = S_SILENCE; run(m, 300);
+            check(attacked(m), "when she is silenced");
+            m = aerith(stance); run(m, 300);
+            check(attacked(m), "when she has no spells");
+            m = aerith(stance, 0x14); learn(0, 6, FIRE); run(m, 300);
+            check(m.turns == 1 && m.cmd == 0x14, "a ready Limit comes first");
+            m = aerith(stance); learn(0, 6, FIRE); ethers(7, 3, 2); who[0].currentMP = 9; run(m, 300);
+            check(stance == STANCE_ATTACK ? cast(m, 6, FIRE, 4, false) : m.list == 5, "low on MP an Ether first, but no items in Attack only");
+        }
+        Game m = aerith(STANCE_BALANCED); learn(0, 6, CURE); learn(0, 6, FIRE); who[1].currentHP = 100; run(m, 300);
+        check(cast(m, 6, CURE, 1, false), "she still heals first");
+        m = aerith(STANCE_DEFENSIVE); learn(0, 6, WALL); learn(0, 6, FIRE); run(m, 300);
+        check(cast(m, 6, WALL, 0, false), "and guards first");
+        turn(m, 0); m.turns = 0; run(m, 300);
+        check(cast(m, 6, FIRE, 4, false), "with a spell in between");
+        m = aerith(STANCE_ATTACK); learn(1, 6, FIRE); turn(m, 1); run(m, 300);
+        check(attacked(m), "the others Attack as before");
+        g_save.party_members[0] = 0;
+    }
     {   // what the panels are told it chose
         auto_reset(); Game m = party(STANCE_ATTACK); run(m, 60);
         check(m.turns == 1 && picked(0, Pick::COMMAND, 1, m.target), "it tells what it chose: Attack, on whom");
