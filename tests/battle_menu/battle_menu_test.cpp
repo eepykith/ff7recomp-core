@@ -1042,6 +1042,17 @@ int main() {
             // the last blow
             m = fight(stance); ethers(0, HI_POTION, 9); who[4].currentHP = 50; who[5].currentHP = 0; who[1].currentHP = 400; run(m, 200); check(attacked(m), "no Potion when an Attack ends the fight");
             m = fight(stance); ethers(0, HI_POTION, 9); who[4].currentHP = who[5].currentHP = 50; who[1].currentHP = 400; run(m, 200); check(item(m, 0, 1), "one more enemy: it doesn't");
+            const auto end = [&] { m = fight(stance); ethers(0, HI_POTION, 9); ethers(1, ETHER, 9); who[4].currentHP = 50; who[5].currentHP = 0; who[1].currentHP = 50; };
+            end(); learn(0, 6, CURE2); who[0].currentMP = 3; run(m, 200); check(attacked(m), "nor an Ether then");
+            end(); learn(0, 6, WALL); run(m, 200); check(attacked(m), "nor a barrier");
+            end(); learn(0, 6, FIRE); stats(0, 37, 50); check(casts_first(0), "(a caster)"); run(m, 200); check(attacked(m), "nor a caster's spell");
+            // the worst hurt first
+            m = fight(stance); ethers(0, POTION, 9); learn(0, 6, CURE2); who[0].currentMP = who[0].maxMP = 300; who[1].maxHP = 2100; who[1].currentHP = 300; who[2].maxHP = 2000; who[2].currentHP = 590; run(m, 200);
+            check(cast(m, 6, CURE2, 1, false), "Cure2 for the worst hurt, not a Potion for another");
+            for (int items : { 0, 2 }) {
+                m = fight(stance); ff7_booster_items = items; ethers(0, HI_POTION, 9); learn(0, 6, CURE2, 3); who[0].currentMP = who[0].maxMP = 300; for (int i = 0; i < 3; i++) { who[i].maxHP = 3000; who[i].currentHP = i == 1 ? 800 : 1300; } side_attack(); run(m, 200);
+                check(cast(m, 6, CURE2, 1, false), "a side attack: Cure2 for the one apart and nearly down, not an item or the others");
+            }
             m = fight(stance); ethers(3, PHOENIX, 9); who[4].currentHP = 50; who[5].currentHP = 0; who[1].currentHP = 0; run(m, 200); check(item(m, 3, 1), "but the fallen first");
             // what is on its way
             m = fight(stance); ethers(0, HI_POTION, 9); who[1].currentHP = 200; choose(2, 4, HI_POTION, 2); run(m, 200); check(attacked(m), "not a second for the same one, be it the player's");

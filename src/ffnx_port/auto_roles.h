@@ -166,6 +166,9 @@ int role_of(int slot) {
     judge_fight(slot);
     const int healer = choose_healer();
     const bool tough = r.heavy || r.hard, low = low_mp(slot);
+    bool dry = false, last = false;
+    plan_care(slot, 50, &dry, &last);
+    if (last) return STANCE_ATTACK;            // that ends it
     if (slot == healer) {
         if (tough) return STANCE_DEFENSIVE;
         if (can_help(slot, 50)) return STANCE_BALANCED;
@@ -175,7 +178,7 @@ int role_of(int slot) {
     }
     if (slot != healer && tough && !low && !g_guarded[slot] && plan_support(slot, S_BARRIERS | S_REGEN).kind != Plan::NONE &&
         !gives_barriers(healer)) {
-        bool dry = false;                      // Defensive heals as well, and that is the healer's; so no items either
+        dry = false;                           // Defensive heals as well, and that is the healer's; so no items either
         const SpellsOnly only;
         if (plan_care(slot, 70, &dry).kind == Plan::NONE && plan_cure(slot, 1, &dry).kind == Plan::NONE && !dry) {
             g_support_turn[slot] = true;

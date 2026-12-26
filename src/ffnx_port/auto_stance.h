@@ -363,8 +363,8 @@ Plan item_care(int slot, const Ally (&a)[3], int pct) {
 }
 
 // Revive, else heal those under pct % of their HP: with a spell, or else an item (those under half). dry: only MP is
-// missing, and an Ether can help.
-Plan plan_care(int slot, int pct, bool *dry) {
+// missing, and an Ether can help. last: only an item would heal them, and an Attack ends the fight instead.
+Plan plan_care(int slot, int pct, bool *dry, bool *last = nullptr) {
     Ally a[3];
     int fallen = -1;
     bool hurt = false, unpaid = false;
@@ -440,10 +440,24 @@ Plan plan_care(int slot, int pct, bool *dry) {
     Plan p = revive.pick();
     if (p.kind == Plan::NONE && fallen >= 0) p = item_care(slot, a, 0);
     if (p.kind == Plan::NONE) p = heal.pick();
-    if (p.kind == Plan::NONE && hurt && !attack_ends_it(slot)) p = item_care(slot, a, std::min(pct, 50));
-    if (p.kind == Plan::HEAL && p.window != k_win_item) {      // the spell can't help one nearly down (Reflect, out of its reach)
-        const Plan q = item_care(slot, a, 30);
-        if (q.kind != Plan::NONE && !(q.members & p.members)) p = q;
+    if (p.kind == Plan::HEAL) {                // the worst hurt nearly down, and not reached (Reflect, a side attack)
+        int who = -1;
+        for (int i = 0; i < 3; i++)
+            if (a[i].there && a[i].up && (who < 0 || (long long)a[i].hp * a[who].max < (long long)a[who].hp * a[i].max)) who = i;
+        if (who >= 0 && !(p.members >> who & 1u) && (long long)a[who].hp * 10 < (long long)a[who].max * 3) {
+            Best other;
+            for (const Best::Option &o : heal.options) if (o.plan.members >> who & 1u) other.options.push_back(o);
+            Plan q = other.pick();
+            if (q.kind == Plan::NONE) q = item_care(slot, a, 30);
+            if (q.members >> who & 1u) p = q;
+        }
+    } else if (p.kind == Plan::NONE && hurt) {
+        p = item_care(slot, a, std::min(pct, 50));
+        if (p.kind != Plan::NONE && attack_ends_it(slot)) {
+            if (last) *last = true;
+            *dry = false;
+            return Plan{};
+        }
     }
     *dry = p.kind == Plan::NONE && unpaid;
     return p;
@@ -725,7 +739,9 @@ Plan plan_turn(int slot, int stance, unsigned first) {
         int able = 0;
         for (int i = 0; i < 3; i++) able += in_party(i) && actor(i).currentHP > 0 && !(actor(i).statusMask & (S_HELPLESS | S_SLOWNUMB));
         if (able < 2 && (p = plan_cure(slot, k_grave, &dry, k_grave)).kind != Plan::NONE) return p;
-        p = plan_care(slot, stance == STANCE_DEFENSIVE ? 70 : 50, &dry);
+        bool last = false;
+        p = plan_care(slot, stance == STANCE_DEFENSIVE ? 70 : 50, &dry, &last);
+        if (last) return Plan{};
         // a Limit that heals them does it for nothing
         if (limit.kind == LimitPick::HEAL && (p.kind != Plan::REVIVE || limit.revives)) return Plan{};
         if (p.kind != Plan::NONE) return p;

@@ -199,7 +199,7 @@ void read_defaults() {
             if (n >= 0 && n <= 4) ff7_booster_stance_of[key[6] - '0'] = n;   // stance3=2: Aerith's own
         } else if (!std::strcmp(key, "items")) {
             const int n = std::atoi(val);
-            if (n >= 0 && n <= 2) ff7_booster_items = n;   // Settings > Game boosters > Auto battle > Items
+            if (n >= 0 && n <= 2) ff7_booster_items = n;   // Settings > Game boosters > Auto battle > Item Use
         } else if (!std::strcmp(key, "itemskeep")) {
             const int n = std::atoi(val);
             if (n >= 0 && n <= 99) ff7_booster_items_keep = n;   // ... > Always keep
