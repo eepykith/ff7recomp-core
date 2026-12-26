@@ -352,14 +352,17 @@ void auto_tick(bool battle) {
 }
 
 // The panels number the party as the snapshot's list has it, which leaves out the empty places (a gap in the party,
-// one Midgar Zolom has blown out of the battle); the game by its three places, the empty ones too. Both ways, -1: nobody.
+// one Midgar Zolom has blown out of the battle); the game by its three places, the empty ones too. Those who are there but
+// not in the list (Young Cloud and Sephiroth, 9 and 10) come after it, so their turn still shows. Both ways, -1: nobody.
 int panel_place(int slot) {
     const auto *sm = ff7_externals.savemap;
     if (slot < 0 || slot >= 3) return -1;
     if (!sm) return slot;
-    if ((unsigned char)sm->party_members[slot] >= 9) return -1;
+    const auto who = [&](int i) { return (unsigned char)sm->party_members[i]; };
+    if (who(slot) == 0xFF) return -1;
+    const bool listed = who(slot) < 9;
     int n = 0;
-    for (int i = 0; i < slot; i++) n += (unsigned char)sm->party_members[i] < 9;
+    for (int i = 0; i < 3; i++) n += who(i) < 9 ? i < slot || !listed : who(i) != 0xFF && !listed && i < slot;
     return n;
 }
 int from_panel(int place) {

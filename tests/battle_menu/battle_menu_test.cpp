@@ -220,6 +220,9 @@ int main() {
         check(to(G_TARGET, 0) == 1 && to(G_TARGET, 1) == 2 && to(G_TARGET, 2) == -1 && to(G_TARGET, 5) == 5, "a tapped target is who was tapped");
         check(to(G_SWITCH, 0) == 1 && to(G_SWITCH, 1) == 2 && to(G_CMD, 0) == 0 && to(G_LIST, 2) == 2, "a switch too, and nothing else changes");
         party(0, 3, 2); check(to(G_TARGET, 0) == 0 && to(G_SWITCH, 2) == 2, "a full party: as before");
+        // the flashback in Kalm: Young Cloud and Sephiroth are in no list, but have their turns
+        m = start(9, 10, 0xFF); wr<uint8_t>(k_slot, 0); check(has("\"who\":0") && to(G_TARGET, 1) == 1, "somebody the list leaves out still chooses");
+        m = start(9, 2, 0xFF); wr<uint8_t>(k_slot, 0); check(has("\"who\":1") && to(G_TARGET, 0) == 1, "after those who are in it");
         st(-1);
     }
     printf(g_failed ? "%d failed\n" : "all passed\n", g_failed);
