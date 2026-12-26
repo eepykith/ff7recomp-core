@@ -29,6 +29,7 @@ struct Game {
     int next = 0;                      // the target window the chosen command opens: 0 one enemy, else the mode
     int start = 4;                     // where the hand starts
     int list = 0, entry = -1;          // the last entry chosen from a list, and the list
+    bool defended = false;
     bool stubborn = false;             // the list says no to every entry (a buzz)
     int from = 1;                      // the window Cancel goes back to from the targets
     void aim_spell(unsigned flags) {   // as 0x6E5C52 does
@@ -52,6 +53,7 @@ struct Game {
         };
         if (st() == 1) {
             if (now & PAD_DOWN) wr<uint32_t>(cur + 4, (rd<uint32_t>(cur + 4) + 1) & 3);
+            if (now & PAD_RIGHT) { st(3); return; }
             if (now & PAD_OK) {
                 cmd = rd<uint8_t>(k_rec + k_rec_stride * slot + 0x4C + 6 * (rd<uint32_t>(cur) * 4 + rd<uint32_t>(cur + 4)));
                 if (cmd == 0x14) { if (reels) st(0x1B); else st(0x18); }
@@ -60,6 +62,9 @@ struct Game {
                 }
                 else aim();
             }
+        } else if (st() == 3) {
+            if (now & PAD_LEFT) st(1);
+            if (now & PAD_OK) { defended = true; turns++; st(-1); }
         } else if (st() == 0x18) {
             if (now & PAD_OK) { limit = rd<uint32_t>(cur + 0x118) + rd<uint32_t>(cur + 0x118 + 4); aim(); }
         } else if (st() == 0x1B) {
@@ -176,6 +181,15 @@ static void side_attack() {
     wr<uint8_t>(k_layout, 3);
     wr<uint16_t>(k_groups, 5); wr<uint16_t>(k_groups + 2, 0x3F0); wr<uint16_t>(k_groups + 4, 2);
 }
+// ---- reach: the weapon's kind, the enemies' rows, the Limits' own kind ----
+enum { CUT = 0x400, PUNCH = 0x1000, SHOOT = 0x2000 };
+static void weapon(int slot, int elements) { wr<uint16_t>(k_weapons + k_weapon_stride * slot + 0xE, (uint16_t)elements); }
+static void away(int enemy, int row = 16) { wr<uint8_t>(k_actors + k_actor_stride * enemy + 0x4E, (uint8_t)row); }
+static void limit_is(int slot, int i, int flags, int elements) {
+    const uint32_t l = k_limits + k_rec_stride * slot + 0x1C * i;
+    wr<uint8_t>(l + 0xC, (uint8_t)flags); wr<uint16_t>(l + 0x18, (uint16_t)elements);
+}
+static bool told_far(unsigned far) { return ff7_bm_json().find(",\"far\":" + std::to_string(far) + "}") != std::string::npos; }
 static void live(int enemy, int offset, int elements) { wr<uint16_t>(k_actors + k_actor_stride * enemy + offset, (uint16_t)elements); }
 static void turn(Game &m, int slot) { m.cmd = m.entry = m.target = m.mode = -1; m.list = 0; wr<uint8_t>(k_slot, (uint8_t)slot); st(1); }
 static bool cast(const Game &m, int window, int i, int target, bool all) {
@@ -695,6 +709,58 @@ int main() {
         check(no_pick(2), "nothing after the battle");
         m = quiet(); ff7_booster_auto = 1; choose(0, 1); run(m, 1); ff7_booster_auto = 0; run(m, 2);
         check(picked(0, "8.1", 4), "and auto battle going off changes nothing");
+    }
+    // ---- enemies out of reach ----
+    for (int stance = STANCE_ATTACK; stance < STANCE_COUNT; stance++) {
+        const auto start = [&](int kind, int first = 1) { Game m = party(stance, first); weapon(0, kind); return m; };
+        Game m = start(CUT); away(4); run(m, 80);
+        check(attacked(m) && m.target == 5, "a sword goes for the enemy in reach");
+        m = start(CUT); away(4, 15); run(m, 80);
+        check(attacked(m) && m.target == 4, "a row below 16 is in reach");
+        m = start(SHOOT); away(4); away(5); run(m, 80);
+        check(attacked(m) && m.target == 4, "a gun reaches everyone");
+        m = start(CUT); away(4); away(5); wr<uint8_t>(k_rec + 0x23, 4); run(m, 80);
+        check(attacked(m) && m.target == 4, "so does Long Range");
+        m = start(0); wr<uint16_t>(k_rec + 0x3C, PUNCH); away(4); away(5); run(m, 200);
+        check(m.defended && m.turns == 1 && m.cmd == -1, "nobody in reach and no magic: Defend, by the member's own kind too");
+        m = start(CUT); learn(0, 6, FIRE); away(4); away(5); run(m, 200);
+        check(cast(m, 6, FIRE, 4, false) && !m.defended, "nobody in reach: an attack spell in every stance");
+        m = start(CUT); learn(0, 6, FIRE); takes(0, 0, 4); takes(1, 0, 4); away(4); away(5); run(m, 200);
+        check(cast(m, 6, FIRE, 4, false), "also one they half resist");
+        m = start(CUT); learn(0, 6, FIRE); g_ctx.actor_vars[0].currentMP = 3; away(4); away(5); run(m, 200);
+        check(m.defended && m.turns == 1, "without the MP: Defend");
+        m = start(CUT); learn(0, 6, FIRE); m.stubborn = true; away(4); away(5); run(m, 6000);
+        check(m.defended && m.turns == 1, "a spell the game won't take: Defend, not a lost attack");
+        m = start(CUT); away(4); g_ctx.actor_vars[5].currentHP = 0; run(m, 200);
+        check(m.defended, "a fallen enemy is nobody to reach");
+        m = start(CUT, 0x18); m.next = 6; away(4); run(m, 80);
+        check(m.turns == 1 && m.cmd == 0x18, "Slash-All with one of them in reach");
+        m = start(CUT, 0x18); m.next = 6; away(4); away(5); run(m, 200);
+        check(m.defended, "and with none");
+        // Limits
+        m = start(CUT, 0x14); limit_is(0, 0, 3, CUT); limit_is(0, 1, 3, CUT); m.next = 2; away(4); run(m, 200);
+        check(m.limit == 1 && m.target == 5 && m.turns == 1, "a Limit goes for the enemy in reach");
+        m = start(CUT, 0x14); limit_is(0, 0, 3, 0xFFFF); limit_is(0, 1, 3, CUT); m.next = 2; away(4); away(5); run(m, 200);
+        check(m.limit == 0 && m.target == 4 && m.turns == 1, "the Limit that reaches, before the last one learned");
+        m = start(CUT, 0x14); limit_is(0, 0, 3, CUT); limit_is(0, 1, 3, CUT); away(4); away(5); run(m, 200);
+        check(m.defended && m.limit == -1, "no Limit that reaches: it is kept");
+        m = start(CUT, 0x14); limit_is(0, 0, 3, CUT); limit_is(0, 1, 3, CUT); learn(0, 6, FIRE); away(4); away(5); run(m, 200);
+        check(cast(m, 6, FIRE, 4, false), "... and a spell cast meanwhile");
+        m = start(CUT, 0x14); limit_is(0, 0, 5, CUT); limit_is(0, 1, 5, CUT); m.next = 5; m.start = 0; away(4); away(5); run(m, 200);
+        check(m.limit == 1 && m.turns == 1, "a Limit for the party isn't held back");
+    }
+    {   // told to the panels
+        Game m = party(STANCE_ATTACK); ff7_booster_auto = 0; weapon(0, CUT); away(5); command(1, 5); command(2, 2);
+        ff7_bm_tap(G_CMD, 0, 0); run(m, 40);
+        check(st() == 0 && told_far(1u << 5), "the panels hear who Attack doesn't get to");
+        away(5, 1); check(told_far(0), "and when it is back in reach");
+        away(5); weapon(0, SHOOT); check(told_far(0), "nobody with a gun");
+        m = party(STANCE_ATTACK); ff7_booster_auto = 0; weapon(0, SHOOT); away(5); command(1, 5);
+        ff7_bm_tap(G_CMD, 0, 1); run(m, 40);
+        check(m.cmd == 5 && told_far(1u << 5), "Steal is always by hand");
+        m = party(STANCE_ATTACK); ff7_booster_auto = 0; weapon(0, CUT); learn(0, 6, FIRE); away(5);
+        ff7_bm_tap(G_CMD, 0, 1); run(m, 40); ff7_bm_tap(G_LIST, FIRE, 6); run(m, 40);
+        check(st() == 0 && told_far(0), "magic gets to everyone");
     }
     printf(g_failed ? "%d failed\n" : "all passed\n", g_failed);
     return g_failed != 0;

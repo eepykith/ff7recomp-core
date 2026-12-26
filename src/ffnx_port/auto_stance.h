@@ -7,6 +7,8 @@
 //   Defensive    revive, heal below 70 %, Barrier / MBarrier, Regen, then Limit or Attack; never two
 //                turns of barriers in a row, so it still attacks
 //   Aerith, in all four: an attack spell wherever another would Attack, while she can cast any
+//   nobody in reach (a flying enemy, Bottomswell), in all four: an attack spell where the member would
+//                Attack or use a Limit that can't reach either; without one that works, Defend
 //
 // Only what the character has is used: Magic and Enemy Skill, by what the game's attack data says a
 // spell does (so a mod's spells count as what they became), never items but Ether, on oneself, when
@@ -53,8 +55,9 @@ struct Plan {
 struct AttackData { unsigned cost, target, formula, power, restores, chance, elements, special; uint32_t status; };
 AttackData attack_data(int i) {
     const uint32_t a = k_attacks + 0x1C * (uint32_t)i;
+    const unsigned elements = rd<uint16_t>(a + 0x18);         // 0xFFFF: none (0x5C998C)
     return { rd<uint16_t>(a + 4), rd<uint8_t>(a + 0xC), rd<uint8_t>(a + 0xE), rd<uint8_t>(a + 0xF), rd<uint8_t>(a + 0x10),
-             rd<uint8_t>(a + 0x11), rd<uint16_t>(a + 0x18), rd<uint16_t>(a + 0x1A), rd<uint32_t>(a + 0x14) };
+             rd<uint8_t>(a + 0x11), elements == 0xFFFF ? 0 : elements, rd<uint16_t>(a + 0x1A), rd<uint32_t>(a + 0x14) };
 }
 
 Plan::Kind spell_kind(int attack, const AttackData &a) {
@@ -148,6 +151,59 @@ int find_command(int slot, unsigned id) {
 }
 bool command_blocked(int slot, int i) { return rd<uint8_t>(k_rec + k_rec_stride * (uint32_t)slot + 0x4C + 6 * i + 3) & 2; }
 bool stale(int slot, unsigned bit) { return rd<uint8_t>(k_stale + k_stale_stride * (uint32_t)slot) & bit; }
+
+// ---- reach ----
+// As 0x5DA278 has it: what cuts, hits or punches (elements 0x400, 0x800, 0x1000), and Steal, doesn't get
+// to an enemy whose row is 16 or more (a script can move it there), and with nobody left the turn is
+// lost ("Can't reach!!"). Guns shoot (0x2000), and Long Range gets to everyone. Attack and the commands
+// built on it have the weapon's elements and the member's own (0x5C9C64); a Limit only has its own.
+constexpr uint32_t k_weapons = 0x9A8E54, k_weapon_stride = 0x18;   // +0xE: the elements
+constexpr unsigned k_melee = 0x1C00;
+constexpr uint32_t k_limits = k_rec + 0xB4;                        // the level's Limits, as the attack data
+bool weapon_command(unsigned id) { return id == 1 || id == 9 || id == 0x0A || id == 0x11 || (id >= 0x18 && id <= 0x1B); }
+unsigned weapon_elements(int slot) {
+    return rd<uint16_t>(k_weapons + k_weapon_stride * (uint32_t)slot + 0xE) | rd<uint16_t>(k_rec + k_rec_stride * (uint32_t)slot + 0x3C);
+}
+unsigned limit_elements(int slot, int i) {
+    const unsigned e = i < 3 ? rd<uint16_t>(k_limits + k_rec_stride * (uint32_t)slot + 0x1C * (uint32_t)i + 0x18) : 0;
+    return e == 0xFFFF ? 0 : e;
+}
+// The enemies something with these elements doesn't get to, a bit an actor.
+unsigned out_of_reach(int slot, unsigned elements) {
+    if (!(elements & k_melee) || (rd<uint8_t>(k_rec + k_rec_stride * (uint32_t)slot + 0x23) & 4)) return 0;
+    unsigned far = 0;
+    for (int i = 4; i < 10; i++) if (rd<uint8_t>(k_actors + k_actor_stride * (uint32_t)i + 0x4E) >= 16) far |= 1u << i;
+    return far;
+}
+unsigned enemies_up() {
+    unsigned up = 0;
+    for (int i = 4; i < 10; i++) if ((rd<uint16_t>(k_selectable) >> i & 1u) && actor(i).currentHP > 0) up |= 1u << i;
+    return up;
+}
+// Somebody is there, but nobody it gets to.
+bool reaches_nobody(int slot, unsigned elements) {
+    const unsigned up = enemies_up();
+    return up && !(up & ~out_of_reach(slot, elements));
+}
+// The Limit auto battle uses: the last one learned that gets to an enemy or is for the party; -1: none.
+// Tifa's reels start with her first, and go on from there.
+int limit_choice(int slot) {
+    int pick = -1;
+    for (int i = 0; i < 3; i++) {
+        const uint8_t l = rd<uint8_t>(k_rec + k_rec_stride * (uint32_t)slot + 0xAC + i);
+        if (l == 0x7F || l == 0xFF) break;
+        if (!limit_learned(slot, i)) continue;
+        const bool enemies = rd<uint8_t>(k_limits + k_rec_stride * (uint32_t)slot + 0x1C * (uint32_t)i + 0xC) & 2;
+        if (!enemies || !reaches_nobody(slot, limit_elements(slot, i))) pick = i;
+        if (reels(slot)) break;
+    }
+    return pick;
+}
+// The member's first command would be a lost turn.
+bool first_is_lost(int slot, unsigned id) {
+    if (id == 0x14) return enemies_up() && limit_choice(slot) < 0;
+    return weapon_command(id) && reaches_nobody(slot, weapon_elements(slot));
+}
 
 // f(spell) for each Magic and Enemy Skill the member has that a stance can use, cost and seals aside
 template <class F> void each_spell(int slot, F f) {
@@ -322,7 +378,8 @@ Plan plan_support(int slot, uint32_t want) {
 }
 
 // How much of an attack's damage an enemy takes: 2 weak, 1, 0.5 half, 0 none, -1 absorbs it (or reflects it)
-double enemy_takes(const Spell &s, int enemy) {
+double enemy_takes(int slot, const Spell &s, int enemy) {
+    if (out_of_reach(slot, s.data.elements) >> enemy & 1u) return 0;
     if (bounces(s, actor(enemy).statusMask)) return -1;
     // as it is now (0x433580): some change what they absorb during the battle
     const uint32_t now = k_actors + k_actor_stride * (uint32_t)enemy;
@@ -360,7 +417,7 @@ Plan plan_offense(int slot, double least = 1) {
         unsigned near = 0;                     // those "all" reaches
         for (int i = 4; i < 10; i++) {
             if (!(mask >> i & 1u) || actor(i).currentHP <= 0) continue;
-            const double t = enemy_takes(s, i);
+            const double t = enemy_takes(slot, s, i);
             if (!near) near = group_of(i);
             if (near >> i & 1u) { n++; total += t; bad |= t < least; }
             if (t > top) { top = t; who = i; }
@@ -374,11 +431,11 @@ Plan plan_offense(int slot, double least = 1) {
 
 // Ether on oneself. Not when no spell the stance uses would come of it: none known, silenced, or
 // Magic sealed (blocked although a spell could be paid for).
-Plan plan_ether(int slot, int stance) {
+Plan plan_ether(int slot, int stance, bool caster) {
     if (actor(slot).statusMask & (S_SILENCE | S_FROG)) return Plan{};
     bool useful = false;
     each_spell(slot, [&](const Spell &s) {
-        const bool wanted = s.kind == Plan::OFFENSE ? stance == STANCE_AGGRESSIVE || casts_first(slot)
+        const bool wanted = s.kind == Plan::OFFENSE ? stance == STANCE_AGGRESSIVE || caster
                           : stance == STANCE_AGGRESSIVE ? false : s.kind == Plan::HEAL || s.kind == Plan::REVIVE || (stance == STANCE_DEFENSIVE && s.kind == Plan::SUPPORT);
         const bool sealed = command_blocked(slot, s.command) && (int)s.cost <= (int)actor(slot).currentMP;
         if (wanted && !sealed && (int)s.cost <= (int)actor(slot).maxMP) useful = true;
@@ -395,10 +452,12 @@ Plan plan_ether(int slot, int stance) {
     return Plan{};
 }
 
-// The turn of the member in `slot`; NONE: the first command, as Attack only does.
-Plan plan_turn(int slot, int stance, bool limit_ready) {
+// The turn of the member in `slot`, whose first command is `first`; NONE: that command, as Attack only does
+// (or Defend, when it is a lost turn).
+Plan plan_turn(int slot, int stance, unsigned first) {
     if (stance < STANCE_ATTACK || stance >= STANCE_COUNT || !ff7_externals.battle_context || !in_party(slot)) return Plan{};
-    const bool caster = casts_first(slot);
+    const bool lost = first_is_lost(slot, first);
+    const bool caster = casts_first(slot) || lost;      // magic is what there is
     if (stance == STANCE_ATTACK && !caster) return Plan{};
     const bool low = low_mp(slot);
     Plan p;
@@ -406,15 +465,15 @@ Plan plan_turn(int slot, int stance, bool limit_ready) {
     if (stance > STANCE_AGGRESSIVE) {
         p = plan_care(slot, stance == STANCE_DEFENSIVE ? 70 : 50, &dry);
         if (p.kind != Plan::NONE) return p;
-        if (dry && (p = plan_ether(slot, stance)).kind != Plan::NONE) return p;
+        if (dry && (p = plan_ether(slot, stance, caster)).kind != Plan::NONE) return p;
         if (stance == STANCE_DEFENSIVE && !low && !g_guarded[slot]) {
             if ((p = plan_support(slot, S_BARRIERS)).kind != Plan::NONE) return p;
             if ((p = plan_support(slot, S_REGEN)).kind != Plan::NONE) return p;
         }
     }
-    if (limit_ready) return Plan{};
+    if (first == 0x14 && !lost) return Plan{};
     if (low && stance != STANCE_ATTACK) {
-        p = plan_ether(slot, stance);
+        p = plan_ether(slot, stance, caster);
         if (p.kind != Plan::NONE || !caster) return p;
     }
     if (stance != STANCE_AGGRESSIVE && !caster) return Plan{};

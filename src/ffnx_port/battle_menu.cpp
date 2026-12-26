@@ -284,12 +284,14 @@ bool jump_cursor(int slot, uint32_t block, int col, int row, int list_row) {
 // With a stance (auto_stance.h) a turn may go to a spell or an Ether instead: a Plan, made when the
 // commands open, checked again in its list and on its target, and given up (back to the commands,
 // after k_auto_plans of them the plain attack) when it can't be done any more.
+// It aims at an enemy the attack gets to; with nobody in reach it casts, or defends (auto_stance.h).
 constexpr long long k_auto_wait_ms = 3000;
 constexpr int k_auto_delay = 6;                // frames between two of its moves: the windows open and close
 constexpr int k_auto_reel = 20;                // ... and between two reels
 std::atomic<long long> g_player_ms{ -1000000 };
 int g_auto_own = -1;                           // the party slot whose command it chose, until the turn is over
 bool g_auto_limit;                             // ... and that command was Limit
+int g_auto_limit_pick;                         // ... and which one of its list
 int g_auto_timer, g_auto_closed;
 constexpr int k_auto_plans = 2, k_auto_steps = 6, k_auto_stale = 60;
 constexpr long long k_sent_ms = 60000;         // a chosen action has happened by then, whatever is seen of it
@@ -488,9 +490,10 @@ void auto_tick(bool battle) {
         int i = 0;
         while (i < 16 && rd<uint8_t>(cmds + 6 * i) == 0xFF) i++;
         if (i == 16) return;
-        if ((ff7_booster_stance != STANCE_ATTACK || casts_first(slot)) && g_auto_tries < k_auto_plans) {
+        const unsigned first = rd<uint8_t>(cmds + 6 * i);
+        if ((ff7_booster_stance != STANCE_ATTACK || casts_first(slot) || first_is_lost(slot, first)) && g_auto_tries < k_auto_plans) {
             if (auto_wait_for(slot, 1)) { g_auto_timer = 1; return; }
-            g_plan = plan_turn(slot, ff7_booster_stance, rd<uint8_t>(cmds + 6 * i) == 0x14);
+            g_plan = plan_turn(slot, ff7_booster_stance, first);
             g_auto_tries++;
         }
         g_auto_own = slot;
@@ -504,8 +507,15 @@ void auto_tick(bool battle) {
             return;
         }
         g_guarded[slot] = false;
-        g_auto_limit = rd<uint8_t>(cmds + 6 * i) == 0x14;
-        s.goal = G_CMD; s.a = i / 4; s.b = i % 4;
+        g_auto_limit = first == 0x14;
+        const unsigned far = weapon_command(first) ? out_of_reach(slot, weapon_elements(slot)) : 0;
+        if (first_is_lost(slot, first)) {
+            s.goal = G_DEFEND;
+            ffnx_info("auto battle: slot %d defends, command %u reaches nobody\n", slot, first);
+        } else {
+            s.goal = G_CMD; s.a = i / 4; s.b = i % 4;
+            if (far) ffnx_info("auto battle: slot %d attacks, out of reach: %x\n", slot, far);
+        }
     } else if (g_auto_own != slot) {
         if (g_auto_lent != slot || now_ms() - g_player_ms.load() < k_auto_lent_ms) return;   // the player's own choice
         s.goal = G_BACK;
@@ -521,9 +531,20 @@ void auto_tick(bool battle) {
             if (limit_learned(slot, i)) last = i;
         }
         if (last < 0) return;
+        const int reaching = limit_choice(slot);
+        if (reaching >= 0) last = reaching;
+        g_auto_limit_pick = last;
         s.goal = G_LIST; s.a = last; s.state = st;
     } else if (st == 0 && g_auto_limit) {
-        s.goal = G_CONFIRM;                    // where the game aims it (Healing Wind: the party)
+        // where the game aims it (Healing Wind: the party), unless that is one enemy it doesn't get to
+        const unsigned mode = rd<uint8_t>(k_tgt_mode), mask = rd<uint16_t>(k_tgt_mask) & 0x3F0u;
+        const unsigned near = mask & ~out_of_reach(slot, limit_elements(slot, g_auto_limit_pick));
+        const int cur = rd<uint8_t>(k_tgt_actor);
+        s.goal = G_CONFIRM;
+        if (!(mode & 4) && (mode & 3) != 1 && cur >= 4 && cur < 10 && near && !(near >> cur & 1u)) {
+            s.goal = G_TARGET;
+            for (s.a = 4; !(near >> s.a & 1u);) s.a++;
+        }
     } else if (st == 0) {
         const unsigned mode = rd<uint8_t>(k_tgt_mode), mask = rd<uint16_t>(k_tgt_mask);
         if (mode & 4) {                        // several at once: only when they are the enemies
@@ -531,9 +552,10 @@ void auto_tick(bool battle) {
             s.goal = G_CONFIRM;
         } else {
             const int cur = rd<uint8_t>(k_tgt_actor);
+            const unsigned near = mask & 0x3F0u & ~out_of_reach(slot, weapon_elements(slot)), to = near ? near : mask;
             s.goal = G_TARGET; s.a = -1;
-            if (cur >= 4 && cur < 10 && (mask >> cur & 1u)) s.a = cur;
-            for (int a = 4; a < 10 && s.a < 0; a++) if (mask >> a & 1u) s.a = a;
+            if (cur >= 4 && cur < 10 && (to >> cur & 1u)) s.a = cur;
+            for (int a = 4; a < 10 && s.a < 0; a++) if (to >> a & 1u) s.a = a;
             if (s.a < 0) return;               // no enemy to choose: never the party's own side
         }
     } else if (st == 0x1A || st == 0x1B) {     // Cait Sith's slots, Tifa's reels: OK stops each
@@ -575,6 +597,25 @@ extern "C" int ff7_bm_undrawn_window() {
     uint32_t block;
     const int st = rd<int16_t>(k_state);
     return st > 3 && rd<uint8_t>(k_slot) < 3 && !list_block(st, &block);
+}
+
+// The enemies that what is being aimed at the targets doesn't get to (auto_stance.h), a bit an actor: by the
+// command the cursor was left on, and the entry of its list.
+static unsigned aimed_out_of_reach(int slot) {
+    const Cursor c = cursor(slot, 0);
+    if (c.col > 3 || c.row > 3) return 0;
+    const uint32_t rec = k_rec + k_rec_stride * (uint32_t)slot;
+    const unsigned id = rd<uint8_t>(rec + 0x4C + 6 * (c.col * 4 + c.row));
+    if (id == 5) return out_of_reach(slot, k_melee);                   // Steal
+    if (weapon_command(id)) return out_of_reach(slot, weapon_elements(slot));
+    const uint32_t block = id == 0x14 ? 0x118 : id == 2 ? 0x70 : id == 0x0D ? 0xE0 : 0;
+    if (!block) return 0;
+    const Cursor l = cursor(slot, block);
+    const uint32_t i = (l.top + l.row) * (l.cols ? l.cols : 1) + l.col;
+    if (id == 0x14) return out_of_reach(slot, limit_elements(slot, (int)std::min(i, 3u)));
+    if (i >= (id == 2 ? 56u : 24u)) return 0;
+    const unsigned spell = rd<uint8_t>(rec + (id == 2 ? 0x108 : 0x348) + 8 * i);
+    return spell >= (id == 2 ? 0x48u : 0x38u) ? 0 : out_of_reach(slot, attack_data((id == 2 ? 0 : 0x48) + spell).elements);
 }
 
 // The menu for the panels' snapshot (companion.cpp): "bm":{...}, or nothing outside a menu.
@@ -681,8 +722,8 @@ std::string ff7_bm_json() {
         j += "]}";
     }
     if (st == 0) {
-        snprintf(b, sizeof b, ",\"tgt\":{\"cur\":%u,\"mode\":%u,\"mask\":%u,\"flags\":%u}", rd<uint8_t>(k_tgt_actor), rd<uint8_t>(k_tgt_mode),
-                 rd<uint16_t>(k_tgt_mask), rd<uint16_t>(k_tgt_flags));
+        snprintf(b, sizeof b, ",\"tgt\":{\"cur\":%u,\"mode\":%u,\"mask\":%u,\"flags\":%u,\"far\":%u}", rd<uint8_t>(k_tgt_actor), rd<uint8_t>(k_tgt_mode),
+                 rd<uint16_t>(k_tgt_mask), rd<uint16_t>(k_tgt_flags), aimed_out_of_reach(slot));
         j += b;
     }
     if (g.goal != G_NONE && !g.by_auto) j += ",\"busy\":1";
