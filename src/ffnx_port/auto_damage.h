@@ -1,0 +1,207 @@
+// auto_damage.h - what an attack will do, for auto battle (battle_menu.cpp includes this inside its
+// namespace, after auto_stance.h's reach): the damage of a member's Attack or spell, and the HP each
+// enemy will have left once what the party has chosen has happened.
+//
+// The formulas are the game's (1.02 US; 0x5DE5DF physical, 0x5DE9B8 magic, 0x5DE8F4 the split, 0x5DAA92
+// the cap), with the lowest roll (0xF01 / 0x1000) and no critical, so an enemy counted as felled is.
+// An actor (k_actors, 0x68 each) has +4 state (0x20 defending, 0x40 back row, 0x100 / 0x200 takes no
+// physical / magic, 0x4000 is always missed), +0xD attack, +0xF defence %, +0x12 back attack in eighths,
+// +0x14 dexterity, +0x20 / +0x22 defence and magic defence of 512, +0x4D magic evade; its record
+// (0x9A8B10, 0x44 each) +0x20 the battle's changes to them in %, +0x34 the statuses it can't get or lose.
+#pragma once
+
+constexpr uint32_t k_actor2 = 0x9A8B10, k_actor2_stride = 0x44;
+constexpr uint32_t S_SADNESS = 1u << 4, S_FURY = 1u << 5, S_SMALL = 1u << 12, S_DARKNESS = 1u << 26;
+constexpr uint32_t S_OPEN = 0x2404445;           // asleep, stopped, ...: a physical hit can't miss
+constexpr uint32_t S_OPEN_MAGIC = 0x2004445;
+
+uint32_t at(int i, unsigned offset) { return k_actors + k_actor_stride * (uint32_t)i + offset; }
+int changed(int i, int value, int which) {
+    return value + value * (int)rd<int8_t>(k_actor2 + k_actor2_stride * (uint32_t)i + 0x20 + (uint32_t)which) / 100;
+}
+
+// How much of these elements' damage an enemy takes now: 2 weak, 1, 0.5 half, 0 none, -1 it absorbs them.
+double takes_elements(unsigned elements, int enemy) {
+    const uint32_t now = k_actors + k_actor_stride * (uint32_t)enemy;   // some change what they absorb (0x433580)
+    const bool shield = actor(enemy).statusMask & S_SHIELD;
+    if (elements & (rd<uint16_t>(now + 0x26) | (shield ? 0x1FFu : 0u))) return -1;
+    if (elements & (rd<uint16_t>(now + 0x54) | (shield ? 0x7E00u : 0u))) return 0;
+    const unsigned type = actor(enemy).index;
+    if (type >= 3) return 1;
+    const uint32_t r = k_scene_types + 0xB8 * type;
+    double takes = 1;
+    bool weak = false;
+    for (int k = 0; k < 8; k++) {
+        const unsigned element = rd<uint8_t>(r + 0x28 + k), rate = rd<uint8_t>(r + 0x30 + k);
+        if (element > 15 || !(elements >> element & 1u)) continue;
+        if (rate == 6 || rate == 7) return -1;
+        if (rate == 5) takes = 0;
+        else if (rate == 4) takes = std::min(takes, 0.5);
+        else if (rate == 0 || rate == 2) weak = true;
+    }
+    return weak && takes == 1 ? 2 : takes;
+}
+
+// The enemies the member's weapon does nothing to, or heals, a bit an actor.
+unsigned unhurt_by_weapon(int slot) {
+    unsigned none = 0;
+    for (int e = 4; e < 10; e++)
+        if ((rd<uint32_t>(at(e, 4)) & 0x4100) || (actor(e).statusMask & (S_PETRIFY | S_PEERLESS)) || takes_elements(weapon_elements(slot), e) <= 0) none |= 1u << e;
+    return none;
+}
+
+struct Damage { int hp = 0; bool sure = false; };   // sure: it hits and does at least this
+Damage damage_done(double d, uint32_t status, uint32_t barrier, bool shared, double takes, bool sure) {
+    if (status & S_SADNESS) d *= 0.7;
+    if (shared) d = d * 2 / 3;
+    if (status & barrier) d /= 2;
+    d = std::floor(d * 0xF01 / 0x1000) * takes;
+    return { (int)std::clamp(d, 1.0, 9999.0), sure };
+}
+
+// One hit of a member's weapon. all: a command that hits everyone (Slash-All), whatever the rows.
+Damage weapon_damage(int slot, int enemy, bool all = false) {
+    const auto &c = actor(slot), &e = actor(enemy);
+    const uint32_t w = k_weapons + k_weapon_stride * (uint32_t)slot, state = rd<uint32_t>(at(enemy, 4));
+    const double takes = takes_elements(weapon_elements(slot), enemy);
+    if (takes <= 0 || (state & 0x4100) || (e.statusMask & (S_PETRIFY | S_PEERLESS)) || (c.statusMask & S_SMALL)) return {};
+    if (out_of_reach(slot, weapon_elements(slot)) >> enemy & 1u) return {};
+    double power = 16;
+    switch (rd<uint8_t>(w + 2)) {                      // the last weapons have rules of their own
+    case 0x11: case 0xA0: case 0xA1: case 0xA2: break;   // these three only ever do more
+    case 0xA3: power = e.level; break;
+    case 0xA4: power = 1 + 48.0 * c.currentHP / std::max<int>(1, c.maxHP); break;
+    case 0xA5: power = 1 + 48.0 * c.currentMP / std::max<int>(1, c.maxMP); break;
+    case 0xA6: case 0xA8: power = 1; break;            // by AP, by the Limit gauge: the least it can be
+    case 0xA7: power = 10; break;
+    default: return {};
+    }
+    const int dex = rd<uint8_t>(at(slot, 0x14));
+    int hit = rd<uint8_t>(w + 3);
+    if (c.statusMask & S_DARKNESS) hit /= 2;
+    hit += changed(slot, dex, 5) / 4 + changed(slot, rd<uint8_t>(at(slot, 0xF)) + dex / 4, 4) - changed(enemy, rd<uint8_t>(at(enemy, 0xF)), 4);
+    if (c.statusMask & S_FURY) hit -= hit * 3 / 10;
+    const bool sure = (hit > 95 || (e.statusMask & S_OPEN)) && (rd<uint16_t>(w + 0x12) & 0x81) == 0x81;
+    const int a = changed(slot, rd<uint8_t>(at(slot, 0xD)), 0), level = c.level;
+    double d = (double)(a + (a + level) / 32 * (a * level / 32)) * (512 - std::min(512, changed(enemy, rd<uint16_t>(at(enemy, 0x20)), 2))) * power / 8192;
+    if (!all && (rd<uint8_t>(w) & 0x20) && ((rd<uint32_t>(at(slot, 4)) | state) & 0x40)) d /= 2;   // a short weapon, a back row
+    if (state & 0x20) d /= 2;
+    if (c.statusMask & S_FROG) d /= 4;
+    d = d * std::min<int>(8, rd<uint8_t>(at(enemy, 0x12))) / 8;     // back attacks not counted on
+    return damage_done(d, e.statusMask, 1u << 16, all, takes, sure);
+}
+
+// One cast of an attack spell; shared: at more than one of them. quadra: the first of its four casts.
+Damage magic_damage(int slot, int attack, int enemy, bool shared, bool quadra) {
+    const auto &c = actor(slot), &e = actor(enemy);
+    const AttackData a = attack_data(attack);
+    const uint32_t state = rd<uint32_t>(at(enemy, 4));
+    const double takes = takes_elements(a.elements, enemy);
+    if ((a.formula & 0xF) != 2 || takes <= 0 || (state & 0x4200) || (e.statusMask & (S_PETRIFY | S_PEERLESS))) return {};
+    if ((e.statusMask & S_REFLECT) && !(a.special & 0x200)) return {};
+    if (out_of_reach(slot, a.elements) >> enemy & 1u) return {};
+    int hit = rd<uint8_t>(k_attacks + 0x1C * (uint32_t)attack);
+    bool sure = a.formula == 0x22 && (a.special & 0x85) == 0x85 && !(a.target & 0x80);
+    if (hit != 255 && !(e.statusMask & S_OPEN_MAGIC)) {
+        if (c.statusMask & S_FURY) hit -= hit * 3 / 10;
+        sure &= rd<uint8_t>(at(enemy, 0x4D)) <= 5 && hit + (int)c.level - (int)e.level / 2 > 95;
+    }
+    double d = 6.0 * (changed(slot, c.magAtk, 1) + c.level) * (512 - std::min(512, changed(enemy, rd<uint16_t>(at(enemy, 0x22)), 3))) * a.power / 8192;
+    if (quadra) d /= 2;
+    return damage_done(d, e.statusMask, 1u << 17, shared && !quadra && (a.target & 0xC) != 4, takes, sure);
+}
+
+// ---- what the party has already chosen ----
+// HP goes down in the same call that takes an action out of the queue (0x435789, 0x5DF1A8), so the HP
+// an enemy will have is the HP it has less what the waiting actions are sure to do. An action for one
+// that has fallen goes to anybody, so it counts only when a single enemy is left.
+struct Enemies { unsigned up = 0; int left[10] = {}; unsigned standing = 0; };   // standing: up, and not felled by what waits
+Enemies enemies_after(int self) {
+    Enemies f;
+    f.up = enemies_up();
+    for (int i = 4; i < 10; i++) f.left[i] = f.up >> i & 1u ? (int)actor(i).currentHP : 0;
+    const bool alone = f.up && !(f.up & (f.up - 1));
+    for (int s = 0; s < 3; s++) {
+        if (s == self || !in_party(s) || actor(s).currentHP <= 0 || (actor(s).statusMask & (S_HELPLESS | S_BERSERK))) continue;
+        Action w[4];
+        const int n = actions_waiting(s, w, 4);
+        for (int k = 0; k < n; k++) {
+            const unsigned to = w[k].targets & 0x3F0u;
+            const bool several = to & (to - 1);
+            if (!to || (w[k].targets & 0xFu)) continue;
+            for (int e = 4; e < 10; e++) {
+                if (!(f.up >> e & 1u) || (!alone && !(to >> e & 1u))) continue;
+                Damage d;
+                int hits = 1;
+                switch (w[k].command) {
+                case 0x01: case 0x11: d = weapon_damage(s, e); break;
+                case 0x18: d = weapon_damage(s, e, true); break;
+                case 0x19: d = weapon_damage(s, e, true); hits = 2; break;
+                case 0x02: case 0x15: case 0x0D: {
+                    const int first = w[k].command == 0x0D ? 0x48 : 0;
+                    if (first + w[k].attack >= 128) break;
+                    if (!first && (actor(s).statusMask & (S_SILENCE | S_FROG))) break;
+                    if (attack_data(first + w[k].attack).cost > actor(s).currentMP) break;
+                    const bool quadra = !first && has_quadra(s, w[k].attack);
+                    d = magic_damage(s, first + w[k].attack, e, several, quadra);
+                    if (quadra) d.sure &= !(f.up & (f.up - 1));   // each cast goes to any of them
+                    break;
+                }
+                default: break;
+                }
+                if (d.sure) f.left[e] -= d.hp * hits;
+            }
+        }
+    }
+    for (int i = 4; i < 10; i++) if (f.left[i] > 0) f.standing |= 1u << i;
+    if (!f.standing) {                         // all as good as felled: as they are now, somebody has to be aimed at
+        f.standing = f.up;
+        for (int i = 4; i < 10; i++) if (f.up >> i & 1u) f.left[i] = actor(i).currentHP;
+    }
+    return f;
+}
+
+// Whom to attack: of `can` (a bit an actor), the one nearest to falling, by how many hits it takes.
+// `hand`: where the game's hand is, for a draw.
+int weapon_target(int slot, unsigned can, int hand) {
+    const Enemies f = enemies_after(slot);
+    const unsigned hurt = can & ~unhurt_by_weapon(slot);
+    if (hurt) can = hurt;
+    if (can & f.standing) can &= f.standing;
+    int best = -1, best_hits = 0;
+    for (int k = 0; k < 7; k++) {
+        const int e = k ? 3 + k : hand;        // the hand's first, then 4 to 9
+        if (e < 4 || e > 9 || !(can >> e & 1u)) continue;
+        const Damage d = weapon_damage(slot, e);
+        const int hits = d.hp ? (std::max(1, f.left[e]) + d.hp - 1) / d.hp : 1000000;
+        if (best < 0 || hits < best_hits || (hits == best_hits && f.left[e] < f.left[best])) { best = e; best_hits = hits; }
+    }
+    return best;
+}
+// The HP the member's first command takes off the enemies, a round of theirs; whole: not only what they have left.
+int first_command_does(int slot, bool whole) {
+    const Enemies f = enemies_after(slot);
+    const unsigned id = first_command(slot), can = f.up & ~out_of_reach(slot, weapon_elements(slot));
+    const int e = weapon_target(slot, can, -1), hits = id == 0x19 ? 2 : id == 0x1B ? 4 : 1;   // 2x-Cut, 4x-Cut
+    int total = 0, left = 0;
+    if (id == 0x18) {                          // Slash-All
+        for (int i = 4; i < 10; i++) if (can >> i & 1u) { const int d = weapon_damage(slot, i, true).hp; total += whole ? d : std::min(d, std::max(0, f.left[i])); }
+        return total;
+    }
+    if (e < 0) return 0;
+    if (id == 0x1B) { for (int i = 4; i < 10; i++) if (can >> i & 1u) left += std::max(0, f.left[i]); }
+    else left = std::max(1, f.left[e]);
+    total = weapon_damage(slot, e).hp * hits;
+    return whole ? total : std::min(total, left);
+}
+// The HP of the enemy a plain Attack is sure to fell now, the most of them; 0: none.
+int weapon_fells(int slot) {
+    const Enemies f = enemies_after(slot);
+    int most = 0;
+    for (int e = 4; e < 10; e++) {
+        if (!(f.standing >> e & 1u)) continue;
+        const Damage d = weapon_damage(slot, e);
+        if (d.sure && d.hp >= f.left[e]) most = std::max(most, f.left[e]);
+    }
+    return most;
+}

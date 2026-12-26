@@ -1,0 +1,187 @@
+// auto_roles.h - the Auto stance: which of the four a member fights in this turn (battle_menu.cpp includes
+// this inside its namespace, after auto_stance.h).
+//
+//   someone fallen, badly hurt or with a grave status       the healer: Balanced
+//   the party is losing a lot of HP, or the fight is long   the healer, and whoever can give Barrier: Defensive
+//   nobody needs help                                       good attack magic and MP to spare: Aggressive
+//   an easy fight, little MP, no such magic                 Attack only
+//
+// There is one healer, the best of those who can (a member set to Balanced or Defensive before one on Auto),
+// and they stay it until they can't or another is clearly better. Somebody else helps when the healer can't,
+// has chosen already and it isn't enough, or is not up yet while someone is nearly down. What counts as a hard
+// or an easy fight comes from the HP the party loses in a round and the rounds the enemies will last, so it
+// holds for any enemy, a mod's too; each of these is left later than it is entered.
+#pragma once
+
+struct Roles {
+    int now[3] = { -1, -1, -1 };               // the stance each has now, -1: not on Auto, or no turn yet
+    int healer = -1;
+    bool heavy = false, hard = false, easy = false;
+    bool saving[3] = {};                       // their MP is kept for later
+    int hp[3] = { -1, -1, -1 };                // as last seen
+    double loss = 0, past[3] = {};             // HP the party lost, as parts of a member's: since the last choice, before each of the last three
+    int ring = -1;                             // the ring of chosen actions, as last seen
+} g_roles;
+
+// Every frame: the HP lost, by the actions the party chooses, not by the clock (2x speed, Wait).
+void roles_tick() {
+    Roles &r = g_roles;
+    for (int i = 0; i < 3; i++) {
+        const int hp = in_party(i) ? (int)actor(i).currentHP : -1;
+        if (hp >= 0 && r.hp[i] > hp) r.loss += std::min(1.0, (double)(r.hp[i] - hp) / actor(i).maxHP);
+        r.hp[i] = hp;
+    }
+    const int in = (int)(rd<uint32_t>(k_ring_in) & 15);
+    if (r.ring >= 0 && in != r.ring) { r.past[2] = r.past[1]; r.past[1] = r.past[0]; r.past[0] = r.loss; r.loss = 0; }
+    r.ring = in;
+}
+
+bool is_able(int s) {
+    return in_party(s) && actor(s).currentHP > 0 && (rd<uint16_t>(k_selectable) >> s & 1u) && !(actor(s).statusMask & (S_HELPLESS | S_BERSERK));
+}
+bool in_ready_line(int s) {
+    for (uint32_t k = 0; k < 16 && rd<uint8_t>(k_ready + k) != 0xFF; k++) if (rd<uint8_t>(k_ready + k) == s) return true;
+    return false;
+}
+
+// How many rounds of the party the enemies will last; 0: not known.
+double rounds_left(int slot) {
+    const Enemies f = enemies_after(slot);
+    double each = 0;
+    int able = 0;
+    for (int s = 0; s < 3; s++) {
+        if (!is_able(s)) continue;
+        int most = first_command_does(s, true);
+        each_spell(s, [&](const Spell &p) {
+            if (p.kind != Plan::OFFENSE || !can_cast(s, p) || low_mp(s)) return;
+            const bool quadra = p.window == k_win_magic && has_quadra(s, p.id);
+            for (int e = 4; e < 10; e++) if (f.up >> e & 1u) most = std::max(most, magic_damage(s, p.attack, e, false, quadra).hp * (quadra ? 4 : 1));
+        });
+        if (most) { each += most; able++; }
+    }
+    if (!able) return 0;
+    each /= able;
+    double hits = 0;
+    for (int e = 4; e < 10; e++) if (f.up >> e & 1u) hits += std::ceil(std::max(0, f.left[e]) / each);
+    return hits / able;
+}
+
+void judge_fight(int slot) {
+    Roles &r = g_roles;
+    int n = 0, up = 0;
+    for (int i = 0; i < 3; i++) if (in_party(i)) { n++; up += actor(i).currentHP > 0; }
+    double loss = r.loss;
+    for (int i = 0; i < std::clamp(up, 1, 3); i++) loss += r.past[i];
+    r.heavy = loss >= (r.heavy ? 0.1 : 0.2) * std::max(1, n);
+    const double rounds = rounds_left(slot);
+    if (rounds <= 0) { r.hard = r.easy = false; return; }
+    r.hard = rounds >= (r.hard ? 3.5 : 5);
+    r.easy = !r.heavy && rounds <= (r.easy ? 2.5 : 1.5);
+}
+
+// How good a healer a member is now; 0: none.
+double healing(int s) {
+    const int stance = stance_of(s);
+    if (!is_able(s) || (stance != STANCE_AUTO && stance != STANCE_BALANCED && stance != STANCE_DEFENSIVE)) return 0;
+    double heal = 0;
+    bool any = false, revives = false, cures = false, pays = false;
+    const Ally self = ally(s, s);
+    each_spell(s, [&](const Spell &p) {
+        if (p.kind != Plan::HEAL && p.kind != Plan::REVIVE && p.kind != Plan::CURE) return;
+        if ((int)p.cost > (int)actor(s).maxMP) return;
+        any = true;
+        pays |= can_cast(s, p);
+        if (p.kind == Plan::HEAL) heal = std::max(heal, (double)std::min(9999, heal_amount(s, p, self)));
+        revives |= p.kind == Plan::REVIVE; cures |= p.kind == Plan::CURE;
+    });
+    if (!any || (!pays && plan_ether(s, STANCE_BALANCED, false).kind == Plan::NONE)) return 0;
+    double score = std::max(heal, 100.0) * (1 + 0.3 * revives + 0.15 * cures) * (0.5 + 0.5 * actor(s).currentMP / std::max<int>(1, actor(s).maxMP));
+    return stance == STANCE_AUTO || heal <= 0 ? score : score + 1e6;
+}
+int choose_healer() {
+    int best = -1;
+    double most = 0, now = 0;
+    for (int s = 0; s < 3; s++) {
+        const double h = healing(s);
+        if (h > most) { most = h; best = s; }
+        if (s == g_roles.healer) now = h;
+    }
+    if (now <= 0 || most > now * 1.5) g_roles.healer = best;
+    return g_roles.healer;
+}
+
+// Is there somebody this member can help now, those counted out whom a waiting action helps?
+bool can_help(int s, int pct) {
+    if (!is_able(s)) return false;
+    bool dry = false;
+    if (plan_care(s, pct, &dry).kind != Plan::NONE) return true;
+    if (plan_cure(s, g_roles.easy || low_mp(s) ? 35 : 20, &dry).kind != Plan::NONE) return true;
+    return dry && plan_ether(s, STANCE_BALANCED, false).kind != Plan::NONE;
+}
+bool someone_nearly_down(int self) {
+    for (int i = 0; i < 3; i++) {
+        const Ally a = ally(i, self);
+        if (a.there && (!a.up || (long long)a.hp * 10 < (long long)a.max * 3)) return true;
+    }
+    return false;
+}
+// ... and one turn of the healer's isn't enough for all of those?
+bool more_than_one_turn(int healer) {
+    bool dry = false;
+    const Plan p = plan_care(healer, 50, &dry);
+    for (int i = 0; i < 3; i++) {
+        const Ally a = ally(i, healer);
+        if (a.there && !(p.members >> i & 1u) && (!a.up || (long long)a.hp * 10 < (long long)a.max * 3)) return true;
+    }
+    return false;
+}
+// Will the healer see to Barrier and the like?
+bool gives_barriers(int s) {
+    return s >= 0 && !low_mp(s) && (stance_of(s) == STANCE_AUTO || stance_of(s) == STANCE_DEFENSIVE) &&
+           plan_support(s, S_BARRIERS | S_REGEN).kind != Plan::NONE;
+}
+bool has_chosen(int s) { Action w[4]; return actions_waiting(s, w, 4) > 0; }
+
+// Is the best attack spell clearly better than an Attack?
+bool good_magic(int slot, bool now) {
+    double worth = 0;
+    if (plan_offense(slot, 1, &worth).kind == Plan::NONE) return false;
+    return worth > first_command_does(slot, false) * (now ? 1.0 : 1.2);
+}
+
+int role_of(int slot) {
+    Roles &r = g_roles;
+    judge_fight(slot);
+    const int healer = choose_healer();
+    const bool tough = r.heavy || r.hard, low = low_mp(slot);
+    if (slot == healer) {
+        if (tough) return STANCE_DEFENSIVE;
+        if (can_help(slot, 50)) return STANCE_BALANCED;
+        if (low && plan_ether(slot, STANCE_BALANCED, false).kind != Plan::NONE) return STANCE_BALANCED;
+    } else if (can_help(slot, 50)) {
+        if (healer < 0 || has_chosen(healer) || !can_help(healer, 50) || (someone_nearly_down(slot) && (!in_ready_line(healer) || more_than_one_turn(healer)))) return STANCE_BALANCED;
+    }
+    if (slot != healer && tough && !low && !g_guarded[slot] && plan_support(slot, S_BARRIERS | S_REGEN).kind != Plan::NONE &&
+        !gives_barriers(healer)) {
+        bool dry = false;                      // Defensive heals as well, and that is the healer's
+        if (plan_care(slot, 70, &dry).kind == Plan::NONE && plan_cure(slot, 1, &dry).kind == Plan::NONE && !dry) return STANCE_DEFENSIVE;
+    }
+    // the healer keeps half of theirs
+    const double have = (double)actor(slot).currentMP / std::max<int>(1, std::min<int>(actor(slot).maxMP, 999));
+    r.saving[slot] = have < (slot == healer ? 0.5 : 0.25) + (r.saving[slot] ? 0.15 : 0);
+    if (low && first_is_lost(slot, first_command(slot)) && plan_ether(slot, STANCE_AGGRESSIVE, true).kind != Plan::NONE) return STANCE_AGGRESSIVE;
+    if (r.easy) return STANCE_ATTACK;
+    if (r.saving[slot] && !(r.hard && low && plan_ether(slot, STANCE_AGGRESSIVE, false).kind != Plan::NONE)) return STANCE_ATTACK;
+    return good_magic(slot, r.now[slot] == STANCE_AGGRESSIVE) ? STANCE_AGGRESSIVE : STANCE_ATTACK;
+}
+
+// The stance for the turn of the member in `slot`.
+int stance_for_turn(int slot) {
+    const int set = stance_of(slot);
+    if (set != STANCE_AUTO || !ff7_externals.battle_context || !in_party(slot)) return set;
+    const int n = role_of(slot);
+    if (n != g_roles.now[slot])
+        ffnx_info("auto battle: slot %d on Auto: stance %d (healer %d%s%s%s)\n", slot, n, g_roles.healer, g_roles.heavy ? ", losing HP" : "",
+                  g_roles.hard ? ", a long fight" : "", g_roles.easy ? ", an easy one" : "");
+    return g_roles.now[slot] = n;
+}

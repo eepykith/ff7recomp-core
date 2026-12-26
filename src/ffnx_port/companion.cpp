@@ -466,6 +466,8 @@ extern "C" int ff7_booster_no_encounters();
 extern "C" int ff7_booster_battle;
 extern "C" int ff7_booster_auto;
 extern "C" int ff7_booster_stance;
+extern "C" int ff7_booster_stance_of[9];
+extern "C" int ff7_bm_stance_now(int slot);   // battle_menu.cpp
 
 // The 2x button: 2x on, or back to normal speed. FFNx's own toggle switches the speed hack on
 // at its current speed, which is 1x unless the launcher's 2x option set a minimum.
@@ -631,8 +633,12 @@ std::string build_snapshot() {
                  first ? "" : ",", ff7_name(c.name, sizeof c.name).c_str(), id, (int)(unsigned char)c.level,
                  hp, mhp, mp, mmp, (unsigned)c.current_limit_bar, (int)c.current_limit_level, atb);
         j += b;
+        snprintf(b, sizeof b, ",\"own\":%d", ff7_booster_stance_of[id]);   // their own stance, -1 the party's
+        j += b;
         if (queued) j += ",\"queued\":1";
         if (battle) {
+            const int now = ff7_bm_stance_now(slot);   // what Auto has them in
+            if (now >= 0) { snprintf(b, sizeof b, ",\"now\":%d", now); j += b; }
             const uint16_t *g = (const uint16_t *)G2H((k_barrier + k_barrier_stride * slot));
             if (g[0] || g[1]) {
                 snprintf(b, sizeof b, ",\"bar\":%u,\"mbar\":%u", (unsigned)g[0], (unsigned)g[1]);
@@ -736,7 +742,7 @@ std::string build_snapshot() {
 
 // Commands: 1 speed 1x/2x/3x, 2 save state (current slot), 3 load it, 4 random battles on/off,
 // 5 battle enhancement on/off, 6 slow motion off/0.5x/0.25x, 7 auto battle on/off,
-// 10-13 its stance: attack only, aggressive, balanced, defensive (boosters.cpp).
+// 10-14 its stance: attack only, aggressive, balanced, defensive, auto; 100-171 a character's own (boosters.cpp).
 extern "C" void ff7_platform_pad_frame(void) __attribute__((weak));   // FF7_IOS_PAD_FRAME
 extern "C" void ff7_companion_frame() {
     if (ff7_platform_pad_frame) ff7_platform_pad_frame();
@@ -750,10 +756,10 @@ extern "C" void ff7_companion_frame() {
     ff7_achievements_frame();
     int cmd = g_command.exchange(0);
     switch (cmd) {
-    case 1: case 4: case 5: case 6: case 7: case 10: case 11: case 12: case 13: ff7_boosters_command(cmd); break;
+    case 1: case 4: case 5: case 6: case 7: case 10: case 11: case 12: case 13: case 14: ff7_boosters_command(cmd); break;
     case 2: ff7_savestate_request(0, "current"); break;
     case 3: ff7_savestate_request(1, "current"); break;
-    default: break;
+    default: if (cmd >= 100 && cmd < 172) ff7_boosters_command(cmd); break;
     }
     // a fresh snapshot ten times a second is plenty for the panels; twenty in battle, so the
     // touch battle menu follows the game's cursor closely

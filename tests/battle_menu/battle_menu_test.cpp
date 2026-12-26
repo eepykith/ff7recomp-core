@@ -762,6 +762,180 @@ int main() {
         ff7_bm_tap(G_CMD, 0, 1); run(m, 40); ff7_bm_tap(G_LIST, FIRE, 6); run(m, 40);
         check(st() == 0 && told_far(0), "magic gets to everyone");
     }
+    // ---- damage, whom to aim at, cures, Auto ----
+    const auto arms = [](int slot, int attack, int hit = 255, int target = 0) {
+        const uint32_t w = k_weapons + k_weapon_stride * slot;
+        wr<uint8_t>(w, (uint8_t)target); wr<uint8_t>(w + 2, 0x11); wr<uint8_t>(w + 3, (uint8_t)hit); wr<uint16_t>(w + 0x12, 0xFFFF);
+        wr<uint8_t>(at(slot, 0xD), (uint8_t)attack);
+    };
+    const auto fight = [&](int stance, int first = 1) {
+        Game m = party(stance, first);
+        auto_reset();
+        attack(4, 3, 0x0D, 0x22, 0, 2, 0x7F, S_POISON, 0, 0xFDFF);              // Poisona
+        attack(5, 15, 0x0D, 0x22, 0, 2, 0x7F, 0x068078FC, 0, 0xFDFF);           // Esuna
+        for (uint32_t i = 0; i < 64; i++) waiting(k_queue + 8 * i, 0xFF, 0);
+        for (uint32_t i = 0; i < 3; i++) waiting(k_parked + 8 * i, 0xFF, 0);
+        std::memset(g_guest + k_ring_in, 0, k_ring + 8 * 16 - k_ring_in);
+        std::memset(g_guest + k_ready, 0xFF, 16);
+        for (int s = 0; s < 3; s++) arms(s, 40);
+        for (int e = 4; e < 10; e++) wr<uint8_t>(at(e, 0x12), 8);
+        return m;
+    };
+    enum { POISONA = 4, ESUNA = 5 };
+    {
+        fight(STANCE_ATTACK);
+        // (40 + 70/32 * (40*30/32)) * 512 * 16 / 8192 = 114, the lowest roll 106
+        check(weapon_damage(0, 4).hp == 106 && weapon_damage(0, 4).sure, "the game's damage, at its lowest");
+        wr<uint16_t>(at(4, 0x20), 256); check(weapon_damage(0, 4).hp == 53, "defence");
+        wr<uint16_t>(at(4, 0x20), 0); who[4].statusMask = 1u << 16; check(weapon_damage(0, 4).hp == 53, "Barrier");
+        who[4].statusMask = 0; arms(0, 40, 255, 0x20); wr<uint32_t>(at(4, 4), 0x40); check(weapon_damage(0, 4).hp == 53, "a sword and the back row");
+        arms(0, 40, 80); check(!weapon_damage(0, 4).sure, "one that may miss is not counted on");
+        weapon(0, CUT); takes(0, 10, 6); check(weapon_damage(0, 4).hp == 0, "one that absorbs it");
+        // magic: 6 * (50 + 30) * 512 * 8 / 8192 = 240
+        check(magic_damage(0, FIRE, 4, false, false).hp == 225 && magic_damage(0, FIRE, 4, true, false).hp == 150, "a spell, at one and shared");
+        check(magic_damage(0, FIRE, 5, false, true).hp == 112, "one of Quadra Magic's four");
+    }
+    {   // whom to attack
+        Game m = fight(STANCE_ATTACK); run(m, 80); check(attacked(m) && m.target == 4, "enemies alike: where the hand is");
+        m = fight(STANCE_ATTACK); who[5].currentHP = 90; run(m, 80); check(attacked(m) && m.target == 5, "the enemy nearest to falling");
+        m = fight(STANCE_ATTACK); who[5].currentHP = 90; choose(1, 1, 0, 0x20); run(m, 80);
+        check(attacked(m) && m.target == 4, "not one a waiting Attack fells");
+        m = fight(STANCE_ATTACK); who[5].currentHP = 200; choose(1, 1, 0, 0x20); run(m, 80);
+        check(attacked(m) && m.target == 5, "but one it leaves nearly down");
+        m = fight(STANCE_ATTACK); who[5].currentHP = 90; choose(1, 1, 0, 0x20); who[1].statusMask = 1u << 2; run(m, 80);
+        check(attacked(m) && m.target == 5, "a sleeping member's action isn't counted on");
+        m = fight(STANCE_ATTACK); who[5].currentHP = 90; arms(1, 40, 60); choose(1, 1, 0, 0x20); run(m, 80);
+        check(attacked(m) && m.target == 5, "nor one that may miss");
+        m = fight(STANCE_ATTACK); who[4].currentHP = 200; who[5].currentHP = 210; choose(1, 2, FIRE, 0x30); run(m, 80);
+        check(attacked(m) && m.target == 4, "a shared spell leaves both");
+        m = fight(STANCE_ATTACK); who[4].currentHP = who[5].currentHP = 90; choose(1, 2, FIRE, 0x30); run(m, 80);
+        check(attacked(m), "all as good as felled: somebody all the same");
+        m = fight(STANCE_ATTACK); who[4].currentHP = 150; who[5].currentHP = 210; wr<uint16_t>(at(4, 0x20), 400); run(m, 80);
+        check(attacked(m) && m.target == 5, "by the hits it takes, not the HP");
+        m = fight(STANCE_ATTACK); who[5].currentHP = 90; weapon(0, CUT); away(5); run(m, 80);
+        check(attacked(m) && m.target == 4, "and never one out of reach");
+    }
+    {   // what a spell is spent on
+        Game m = fight(STANCE_AGGRESSIVE); learn(0, 6, FIRE); learn(0, 6, FIRE3); who[4].currentHP = who[5].currentHP = 9000; run(m, 200);
+        check(cast(m, 6, FIRE3, 4, false), "the strong spell on strong enemies");
+        m = fight(STANCE_AGGRESSIVE); learn(0, 6, FIRE); learn(0, 6, FIRE3); who[4].currentHP = who[5].currentHP = 200; run(m, 200);
+        check(cast(m, 6, FIRE, 4, false), "the cheap one for those nearly down");
+        m = fight(STANCE_AGGRESSIVE); learn(0, 6, FIRE); who[4].currentHP = who[5].currentHP = 100; run(m, 200);
+        check(attacked(m), "an Attack when it fells them as well");
+        m = fight(STANCE_AGGRESSIVE); learn(0, 6, FIRE); who[4].currentHP = 100; choose(1, 1, 0, 0x10); run(m, 200);
+        check(cast(m, 6, FIRE, 5, false), "no spell on one that falls anyway");
+        m = fight(STANCE_AGGRESSIVE); g_save.party_members[0] = 3; learn(0, 6, FIRE); learn(0, 6, FIRE3); who[4].currentHP = who[5].currentHP = 100; run(m, 200);
+        check(cast(m, 6, FIRE, 4, false), "Aerith casts, a cheap one");
+    }
+    {   // Quadra Magic, a Limit, an enemy that falls meanwhile
+        const auto quadra = [](int i) { wr<uint8_t>(entry_of(0, 6, i) + 4, 3); wr<uint8_t>(entry_of(0, 6, i) + 5, 7); };
+        attack(20, 4, 0x0F, 0x22, 20, 0xFF, 0xFF, ~0u, 0, 0xFDFF);
+        Game m = fight(STANCE_AGGRESSIVE); attack(20, 4, 0x0F, 0x22, 20, 0xFF, 0xFF, ~0u, 0, 0xFDFF);
+        learn(0, 6, 20); quadra(20); learn(0, 6, FIRE3); who[4].currentHP = who[5].currentHP = 5000; run(m, 200);
+        check(cast(m, 6, FIRE3, 4, false), "Quadra Magic's casts go to one of them each, not to all");
+        m = fight(STANCE_ATTACK, 0x14); m.next = 2; g_save.chars[0] = { 0x0003, 1 }; who[4].currentHP = 90; who[5].currentHP = 9000; choose(1, 1, 0, 0x10); run(m, 200);
+        check(m.limit >= 0 && m.target == 5, "no Limit on one that falls anyway");
+        m = fight(STANCE_AGGRESSIVE); learn(0, 6, FIRE); until(m, 0); m.deaf = true; run(m, 10); who[4].currentHP = 0; m.deaf = false; run(m, 300);
+        check(cast(m, 6, FIRE, 5, false), "an enemy that falls meanwhile: another, though it can still be aimed at");
+    }
+    {   // cures
+        const auto ill = [&](int stance, uint32_t status) { Game m = fight(stance); learn(0, 6, POISONA); learn(0, 6, ESUNA); who[1].statusMask = status; return m; };
+        for (int stance : { STANCE_BALANCED, STANCE_DEFENSIVE }) {
+            Game m = ill(stance, S_POISON); run(m, 200); check(cast(m, 6, POISONA, 1, false), "Poisona for poison, not Esuna");
+            m = ill(stance, S_SLOWNUMB | S_POISON); run(m, 200); check(cast(m, 6, ESUNA, 1, false), "Esuna for the grave one");
+            m = ill(stance, S_POISON); who[2].statusMask = S_CONFUSED; run(m, 200); check(cast(m, 6, ESUNA, 2, false), "the gravest first");
+            m = ill(stance, S_PETRIFY); run(m, 200); check(cast(m, 6, ESUNA, 1, false), "also one turned to stone");
+            m = ill(stance, S_POISON); learn(0, 6, CURE2); who[2].currentHP = 200; run(m, 200); check(cast(m, 6, CURE2, 2, false), "the badly hurt before the poisoned");
+            m = ill(stance, S_SLOWNUMB); learn(0, 6, CURE2); who[0].currentHP = 200; who[2].currentHP = 0; run(m, 200);
+            check(cast(m, 6, ESUNA, 1, false), "nearly alone: the one turning to stone first");
+            m = ill(stance, S_FURY | S_SADNESS); run(m, 200); check(ended_in_attack(m), "not for Fury and Sadness");
+            m = ill(stance, S_POISON); wr<uint32_t>(k_actor2 + k_actor2_stride + 0x34, S_POISON); run(m, 200); check(ended_in_attack(m), "not one that stays, their equipment's");
+            m = ill(stance, S_POISON | S_RESIST); run(m, 200); check(ended_in_attack(m), "nor through Resist");
+            m = ill(stance, S_POISON | S_REFLECT); run(m, 200); check(ended_in_attack(m), "nor off Reflect");
+            m = ill(stance, S_SILENCE); run(m, 200); check(ended_in_attack(m), "nor silence, for one with no magic");
+            m = ill(stance, S_SILENCE); learn(1, 6, FIRE); run(m, 200); check(cast(m, 6, ESUNA, 1, false), "but for one with magic");
+            m = ill(stance, S_POISON); choose(2, 2, POISONA, 2); run(m, 200); check(ended_in_attack(m), "nobody cures what a waiting cure does");
+            m = ill(stance, S_PETRIFY); choose(2, 4, 9, 2); run(m, 200); check(ended_in_attack(m), "nor what a waiting Soft does");
+            m = ill(stance, S_POISON); until(m, 0); who[1].statusMask = 0; run(m, 300); check(ended_in_attack(m), "well again meanwhile: given up");
+            m = fight(stance); learn(0, 4, WHITE_WIND); who[1].statusMask = S_CONFUSED; run(m, 200); check(m.list == 4 && m.entry == WHITE_WIND, "White Wind cures as well");
+            m = fight(stance); learn(0, 4, WHITE_WIND); who[1].statusMask = S_CONFUSED; who[2].statusMask = S_RESIST; run(m, 200); check(ended_in_attack(m), "not when it takes Resist away");
+        }
+        Game m = ill(STANCE_AGGRESSIVE, S_POISON); run(m, 200); check(ended_in_attack(m), "no cures in Aggressive");
+    }
+    {   // Auto
+        const auto big = [](int hp) { who[4].currentHP = who[5].currentHP = who[4].maxHP = who[5].maxHP = hp; };
+        const auto now = [](int slot) { return ff7_bm_stance_now(slot); };
+        Game m = fight(STANCE_AUTO); big(500); run(m, 200);
+        check(attacked(m) && now(0) == STANCE_ATTACK, "Auto: no magic, Attack only");
+        check(now(1) == -1, "... and nothing told of one whose turn hasn't come");
+        m = fight(STANCE_AUTO); big(500); learn(0, 6, FIRE); run(m, 200);
+        check(cast(m, 6, FIRE, 4, false) && now(0) == STANCE_AGGRESSIVE, "good magic and nobody in need: Aggressive");
+        m = fight(STANCE_AUTO); big(500); learn(0, 6, FIRE); who[0].currentMP = 90; run(m, 200);
+        check(attacked(m) && now(0) == STANCE_ATTACK, "little MP: it is kept");
+        m = fight(STANCE_AUTO); big(150); learn(0, 6, FIRE); run(m, 200);
+        check(attacked(m) && now(0) == STANCE_ATTACK, "an easy fight: no MP spent");
+        m = fight(STANCE_AUTO); big(500); learn(0, 6, CURE2); who[1].currentHP = 300; run(m, 200);
+        check(cast(m, 6, CURE2, 1, false) && now(0) == STANCE_BALANCED, "someone badly hurt: Balanced");
+        m = fight(STANCE_AUTO); big(500); learn(0, 6, CURE2); who[1].currentHP = 650; run(m, 200);
+        check(attacked(m) && now(0) == STANCE_ATTACK, "a scratch is left");
+        m = fight(STANCE_AUTO); big(9000); learn(0, 6, CURE2); who[1].currentHP = 650; run(m, 200);
+        check(cast(m, 6, CURE2, 1, false) && now(0) == STANCE_DEFENSIVE, "but not in a long fight: Defensive");
+        m = fight(STANCE_AUTO); big(9000); learn(0, 6, CURE); learn(1, 6, WALL); turn(m, 1); run(m, 200);
+        check(cast(m, 6, WALL, 0, false) && now(1) == STANCE_DEFENSIVE, "whoever has Barrier gives it, healer or not");
+        // losing HP
+        m = fight(STANCE_AUTO); big(500); learn(0, 6, CURE2); st(-1); run(m, 1); for (int i = 0; i < 3; i++) who[i].currentHP -= 320; turn(m, 0); run(m, 200);
+        check(cast(m, 6, CURE2, 0, false) && now(0) == STANCE_DEFENSIVE, "losing a lot of HP: Defensive");
+        for (int k = 0; k < 5; k++) { for (int i = 0; i < 3; i++) who[i].currentHP = 1000; choose(1, 1); run(m, 1); }
+        ring_empties(); turn(m, 0); run(m, 200);
+        check(now(0) == STANCE_ATTACK, "and out of it once that is over");
+        // one healer
+        m = fight(STANCE_AUTO); big(500); learn(0, 6, CURE); learn(1, 6, CURE2); who[2].currentHP = 400; run(m, 200);
+        check(attacked(m), "the better healer is left to it");
+        turn(m, 1); run(m, 200); check(cast(m, 6, CURE2, 2, false) && now(1) == STANCE_BALANCED, "... who heals");
+        m = fight(STANCE_AUTO); big(500); learn(0, 6, CURE); learn(1, 6, CURE2); who[2].currentHP = 100; run(m, 200);
+        check(cast(m, 6, CURE, 2, false), "nearly down, and the healer not up yet: whoever can");
+        m = fight(STANCE_AUTO); big(500); learn(0, 6, CURE); learn(1, 6, CURE2); who[2].currentHP = 100; wr<uint8_t>(k_ready, 1); wr<uint8_t>(k_ready + 1, 0xFF); run(m, 200);
+        check(attacked(m), "but the healer when they are up");
+        m = fight(STANCE_AUTO); big(500); learn(0, 6, CURE); learn(1, 6, CURE2); who[2].currentHP = 400; who[1].statusMask = S_SILENCE; run(m, 200);
+        check(cast(m, 6, CURE, 2, false), "a silenced healer is none");
+        m = fight(STANCE_AUTO); big(500); learn(0, 6, CURE); learn(1, 6, CURE2); who[2].currentHP = 400; who[1].currentMP = 3; run(m, 200);
+        check(cast(m, 6, CURE, 2, false), "nor one out of MP");
+        m = fight(STANCE_AUTO); big(500); learn(0, 6, LIFE); learn(1, 6, CURE2); who[2].currentHP = 0; run(m, 200);
+        check(cast(m, 6, LIFE, 2, false), "the one who can revive does");
+        m = fight(STANCE_AUTO); big(500); learn(0, 6, CURE2); learn(1, 6, CURE); ff7_booster_stance_of[1] = STANCE_BALANCED; who[2].currentHP = 400; run(m, 200);
+        check(attacked(m), "one set to Balanced is the healer");
+        check(now(1) == -1, "and no Auto to tell of");
+        ff7_booster_stance_of[1] = STANCE_ATTACK; m = fight(STANCE_AUTO); big(500); learn(0, 6, CURE); learn(1, 6, CURE2); who[2].currentHP = 400; run(m, 200);
+        check(cast(m, 6, CURE, 2, false), "one set to Attack only isn't");
+        ff7_booster_stance_of[1] = -1;
+        m = fight(STANCE_AUTO); big(9000); learn(0, 6, POISONA); learn(1, 6, CURE2); ff7_booster_stance_of[0] = STANCE_BALANCED; for (int i = 0; i < 3; i++) who[i].currentHP = 600;
+        turn(m, 1); run(m, 200); check(m.list == 6 && m.entry == CURE2 && now(1) == STANCE_DEFENSIVE, "one set to Balanced who can't heal isn't in the healer's place");
+        m = fight(STANCE_AUTO); big(9000); learn(0, 6, CURE); learn(0, 6, WALL); learn(1, 6, WALL); turn(m, 1); run(m, 200);
+        check(m.list == 6 && m.entry == WALL, "Barrier from another when the healer's stance has none");
+        ff7_booster_stance_of[0] = -1;
+        m = fight(STANCE_AUTO); big(500); learn(0, 6, CURE); learn(1, 6, CURE2); learn(1, 6, LIFE); who[0].currentHP = 80; who[2].currentHP = 0; wr<uint8_t>(k_ready, 1); run(m, 200);
+        check(cast(m, 6, CURE, 0, false), "two in need: the healer can't do both");
+        // weapons that do nothing, or several hits
+        for (int own : { (int)STANCE_AUTO, (int)STANCE_BALANCED, (int)STANCE_DEFENSIVE, (int)STANCE_ATTACK }) {
+            m = fight(own); big(9000); learn(0, 6, CURE); learn(0, 6, FIRE3); for (int e : { 4, 5 }) wr<uint32_t>(at(e, 4), 0x100); run(m, 200);
+            check(cast(m, 6, FIRE3, 4, false), "enemies no weapon hurts: a spell in every stance");
+        }
+        m = fight(STANCE_ATTACK); wr<uint32_t>(at(4, 4), 0x100); run(m, 80); check(attacked(m) && m.target == 5, "and the one it hurts, if there is one");
+        m = fight(STANCE_AUTO); big(9000); learn(0, 6, BOLT); ethers(7, 3, 9); who[0].currentMP = 2; for (int s = 0; s < 3; s++) weapon(s, CUT); away(4); away(5); run(m, 200);
+        check(m.list == 5, "nobody in reach and no MP: an Ether");
+        m = fight(STANCE_AUTO, 0x1B); big(4000); learn(0, 6, FIRE); run(m, 200);
+        check(m.cmd == 0x1B && now(0) == STANCE_ATTACK, "4x-Cut before a weaker spell");
+        // an Ether, a Limit, Aerith, a loaded state
+        m = fight(STANCE_AUTO); big(500); learn(0, 6, CURE2); ethers(7, 3, 2); who[0].currentMP = 30; run(m, 200);
+        check(m.list == 5 && now(0) == STANCE_BALANCED, "a healer low on MP drinks an Ether");
+        m = fight(STANCE_AUTO, 0x14); big(500); learn(0, 6, FIRE); g_save.chars[0] = { 0x0003, 1 }; run(m, 200);
+        check(m.cmd == 0x14, "a Limit all the same");
+        m = fight(STANCE_AUTO); big(150); g_save.party_members[0] = 3; learn(0, 6, FIRE); run(m, 200);
+        check(cast(m, 6, FIRE, 4, false), "Aerith casts on Auto too");
+        g_hook->after_load(nullptr); check(now(0) == -1, "a loaded state starts over");
+        m = fight(STANCE_AUTO); big(500); run(m, 200); ff7_booster_auto = 0; run(m, 2);
+        check(now(0) == -1, "nothing told with auto battle off");
+    }
     printf(g_failed ? "%d failed\n" : "all passed\n", g_failed);
     return g_failed != 0;
 }

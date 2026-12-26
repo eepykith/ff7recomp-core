@@ -64,7 +64,8 @@ extern char *kernel2_sections[20];
 extern uint32_t kernel2_section_counter;
 extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // src/android
 extern "C" { int ff7_booster_auto = 0; }   // auto battle on (boosters.cpp switches it; off at each start)
-extern "C" { int ff7_booster_stance = 0; } // ... and how it fights (auto_stance.h): 0 attack only, 1 aggressive, 2 balanced, 3 defensive
+extern "C" { int ff7_booster_stance = 0; } // ... and how it fights (auto_stance.h): 0 attack only, 1 aggressive, 2 balanced, 3 defensive, 4 auto
+extern "C" { int ff7_booster_stance_of[9] = { -1, -1, -1, -1, -1, -1, -1, -1, -1 }; } // ... a character's own (0 Cloud .. 8 Cid); -1: the party's
 
 namespace {
 
@@ -284,7 +285,7 @@ bool jump_cursor(int slot, uint32_t block, int col, int row, int list_row) {
 // With a stance (auto_stance.h) a turn may go to a spell or an Ether instead: a Plan, made when the
 // commands open, checked again in its list and on its target, and given up (back to the commands,
 // after k_auto_plans of them the plain attack) when it can't be done any more.
-// It aims at an enemy the attack gets to; with nobody in reach it casts, or defends (auto_stance.h).
+// It aims at an enemy the attack gets to, the one nearest to falling (auto_damage.h); with nobody in reach it casts, or defends (auto_stance.h).
 constexpr long long k_auto_wait_ms = 3000;
 constexpr int k_auto_delay = 6;                // frames between two of its moves: the windows open and close
 constexpr int k_auto_reel = 20;                // ... and between two reels
@@ -389,8 +390,8 @@ int action_target(int slot, const Action &a) {
 }
 
 #include "auto_stance.h"
+#include "auto_roles.h"
 Plan g_plan;                                   // this turn's, while it is being carried out
-
 
 void auto_forget() {
     g_auto_own = g_auto_turn = g_auto_lent = -1;
@@ -399,6 +400,7 @@ void auto_forget() {
 void auto_reset() {
     auto_forget();
     for (int i = 0; i < 3; i++) { g_sent[i] = Sent{}; g_guarded[i] = false; }
+    g_roles = Roles{};
 }
 // The player touched something while a plan's spell or item was being chosen: what they choose now is
 // theirs (it may be another spell, or another target), until the commands are open again.
@@ -456,13 +458,14 @@ Steer plan_step(int st, int slot) {
 bool auto_stop(bool battle) {
     if (!ff7_booster_auto || !battle || player_busy()) return true;
     if ((g.goal != G_TARGET && g.goal != G_CONFIRM) || rd<int16_t>(k_state) != 0) return false;
-    if (g.goal == G_TARGET && !(rd<uint16_t>(k_tgt_mask) >> g.a & 1u)) return true;
+    if (g.goal == G_TARGET && (!(rd<uint16_t>(k_tgt_mask) >> g.a & 1u) || (g.a >= 4 && g.a < 10 && ff7_externals.battle_context && actor(g.a).currentHP <= 0))) return true;
     return g_plan.kind != Plan::NONE && g_auto_own == rd<uint8_t>(k_slot) && !plan_target_ok(g_plan);
 }
 
 void auto_tick(bool battle) {
     if (!ff7_booster_auto || !battle) { auto_reset(); return; }
     sent_update();
+    roles_tick();
     const int st = rd<int16_t>(k_state), slot = rd<uint8_t>(k_slot);
     // nobody choosing; not at once, a window may close for a few frames before the next opens (the reels)
     if (st < 0 || slot >= 3) { g_auto_lent = -1; if (++g_auto_closed > 10) auto_forget(); return; }
@@ -491,9 +494,9 @@ void auto_tick(bool battle) {
         while (i < 16 && rd<uint8_t>(cmds + 6 * i) == 0xFF) i++;
         if (i == 16) return;
         const unsigned first = rd<uint8_t>(cmds + 6 * i);
-        if ((ff7_booster_stance != STANCE_ATTACK || casts_first(slot) || first_is_lost(slot, first)) && g_auto_tries < k_auto_plans) {
+        if ((stance_of(slot) != STANCE_ATTACK || casts_first(slot) || first_is_lost(slot, first)) && g_auto_tries < k_auto_plans) {
             if (auto_wait_for(slot, 1)) { g_auto_timer = 1; return; }
-            g_plan = plan_turn(slot, ff7_booster_stance, first);
+            g_plan = plan_turn(slot, stance_for_turn(slot), first);
             g_auto_tries++;
         }
         g_auto_own = slot;
@@ -536,14 +539,23 @@ void auto_tick(bool battle) {
         g_auto_limit_pick = last;
         s.goal = G_LIST; s.a = last; s.state = st;
     } else if (st == 0 && g_auto_limit) {
-        // where the game aims it (Healing Wind: the party), unless that is one enemy it doesn't get to
+        // where the game aims it (Healing Wind: the party), unless that is one enemy it doesn't get to or
+        // does nothing to, or one that falls anyway: then the strongest of the others
         const unsigned mode = rd<uint8_t>(k_tgt_mode), mask = rd<uint16_t>(k_tgt_mask) & 0x3F0u;
         const unsigned near = mask & ~out_of_reach(slot, limit_elements(slot, g_auto_limit_pick));
         const int cur = rd<uint8_t>(k_tgt_actor);
         s.goal = G_CONFIRM;
-        if (!(mode & 4) && (mode & 3) != 1 && cur >= 4 && cur < 10 && near && !(near >> cur & 1u)) {
-            s.goal = G_TARGET;
-            for (s.a = 4; !(near >> s.a & 1u);) s.a++;
+        if (!(mode & 4) && (mode & 3) != 1 && cur >= 4 && cur < 10 && near) {
+            const Enemies f = enemies_after(slot);
+            unsigned good = 0;
+            const unsigned kind = g_auto_limit_pick < 3 ? rd<uint8_t>(k_limits + k_rec_stride * (uint32_t)slot + 0x1C * (uint32_t)g_auto_limit_pick + 0xE) & 0xFu : 0;
+            const uint32_t immune = kind == 1 ? 0x4100 : kind == 2 ? 0x200 : 0;   // takes no physical / magic
+            for (int e = 4; e < 10; e++) if ((near & f.standing) >> e & 1u && !(rd<uint32_t>(at(e, 4)) & immune) && takes_elements(limit_elements(slot, g_auto_limit_pick), e) > 0) good |= 1u << e;
+            if (!good) good = near;
+            if (!(good >> cur & 1u)) {
+                s.goal = G_TARGET; s.a = -1;
+                for (int e = 4; e < 10; e++) if ((good >> e & 1u) && (s.a < 0 || f.left[e] > f.left[s.a])) s.a = e;
+            }
         }
     } else if (st == 0) {
         const unsigned mode = rd<uint8_t>(k_tgt_mode), mask = rd<uint16_t>(k_tgt_mask);
@@ -553,9 +565,7 @@ void auto_tick(bool battle) {
         } else {
             const int cur = rd<uint8_t>(k_tgt_actor);
             const unsigned near = mask & 0x3F0u & ~out_of_reach(slot, weapon_elements(slot)), to = near ? near : mask;
-            s.goal = G_TARGET; s.a = -1;
-            if (cur >= 4 && cur < 10 && (to >> cur & 1u)) s.a = cur;
-            for (int a = 4; a < 10 && s.a < 0; a++) if (to >> a & 1u) s.a = a;
+            s.goal = G_TARGET; s.a = weapon_target(slot, to, cur);
             if (s.a < 0) return;               // no enemy to choose: never the party's own side
         }
     } else if (st == 0x1A || st == 0x1B) {     // Cait Sith's slots, Tifa's reels: OK stops each
@@ -577,6 +587,9 @@ struct AutoRegister { AutoRegister() { ff7_savestate_register(&g_auto_hook); } }
 // The player pressed something: a button or the stick (the app's pad source), or a tap on the
 // panel's battle menu. Any thread.
 extern "C" void ff7_bm_player_input() { g_player_ms.store(now_ms()); }
+
+// The stance Auto has a member in now (companion.cpp), or -1.
+extern "C" int ff7_bm_stance_now(int slot) { return stance_of(slot) == STANCE_AUTO ? g_roles.now[slot] : -1; }
 
 // From CompanionView (any thread): kind 1 command (a column, b row), 2 Change, 3 Defend,
 // 4 list entry (a index, b the window it was tapped in), 5 target (a actor), 6 Back,
