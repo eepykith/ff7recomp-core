@@ -351,6 +351,30 @@ void auto_tick(bool battle) {
     set_goal(s);
 }
 
+// The panels number the party as the snapshot's list has it, which leaves out the empty places (a gap in the party,
+// one Midgar Zolom has blown out of the battle); the game by its three places, the empty ones too. Both ways, -1: nobody.
+int panel_place(int slot) {
+    const auto *sm = ff7_externals.savemap;
+    if (slot < 0 || slot >= 3) return -1;
+    if (!sm) return slot;
+    if ((unsigned char)sm->party_members[slot] >= 9) return -1;
+    int n = 0;
+    for (int i = 0; i < slot; i++) n += (unsigned char)sm->party_members[i] < 9;
+    return n;
+}
+int from_panel(int place) {
+    for (int s = 0; s < 3; s++) if (place >= 0 && panel_place(s) == place) return s;
+    return -1;
+}
+// A tap's own numbers to the game's; one for somebody who is not there does nothing.
+Steer tapped(Steer s) {
+    if (s.goal == G_SWITCH || (s.goal == G_TARGET && s.a < 3)) {
+        s.a = from_panel(s.a);
+        if (s.a < 0) s.goal = G_NONE;
+    }
+    return s;
+}
+
 }  // namespace
 
 // The player pressed something: a button or the stick (the app's pad source), or a tap on the
@@ -360,7 +384,7 @@ extern "C" void ff7_bm_player_input() { g_player_ms.store(now_ms()); }
 // From CompanionView (any thread): kind 1 command (a column, b row), 2 Change, 3 Defend,
 // 4 list entry (a index, b the window it was tapped in), 5 target (a actor), 6 Back,
 // 8 switch to party slot a (Triangle, once per ready member in between), 9 OK on the targets
-// as they are aimed (one, a whole side or everyone).
+// as they are aimed (one, a whole side or everyone). The party's by their places in the snapshot's list.
 extern "C" void ff7_bm_tap(int kind, int a, int b) {
     Steer s;
     s.goal = (Goal)kind; s.a = a; s.b = b; s.state = b;
@@ -386,12 +410,18 @@ std::string ff7_bm_json() {
     const int slot = rd<uint8_t>(k_slot);
     std::string j = "\"bm\":{";
     char b[256];
-    snprintf(b, sizeof b, "\"st\":%d,\"who\":%d", st, slot < 3 ? slot : -1);
+    snprintf(b, sizeof b, "\"st\":%d,\"who\":%d", st, panel_place(slot));
     j += b;
     // the battle's Limit gauges as drawn (the record's +0x1B; the savemap's is the last battle's)
     // and the party's "Limit ready" bits (0x9A889E, set by 0x4375CE: 1 << slot)
-    snprintf(b, sizeof b, ",\"lim\":[%u,%u,%u],\"ready\":%u", rd<uint8_t>(k_rec + 0x1B), rd<uint8_t>(k_rec + k_rec_stride + 0x1B),
-             rd<uint8_t>(k_rec + 2 * k_rec_stride + 0x1B), rd<uint16_t>(0x9A889E) & 7u);
+    unsigned lim[3] = {}, ready = 0;
+    for (int s = 0; s < 3; s++) {
+        const int p = panel_place(s);
+        if (p < 0) continue;
+        lim[p] = rd<uint8_t>(k_rec + k_rec_stride * (uint32_t)s + 0x1B);
+        ready |= (rd<uint16_t>(0x9A889E) >> s & 1u) << p;
+    }
+    snprintf(b, sizeof b, ",\"lim\":[%u,%u,%u],\"ready\":%u", lim[0], lim[1], lim[2], ready);
     j += b;
     if (st < 0 || slot >= 3) return j + "},";
     const uint32_t rec = k_rec + k_rec_stride * (uint32_t)slot;
@@ -471,8 +501,11 @@ std::string ff7_bm_json() {
         j += "]}";
     }
     if (st == 0) {
-        snprintf(b, sizeof b, ",\"tgt\":{\"cur\":%u,\"mode\":%u,\"mask\":%u,\"flags\":%u}", rd<uint8_t>(k_tgt_actor), rd<uint8_t>(k_tgt_mode),
-                 rd<uint16_t>(k_tgt_mask), rd<uint16_t>(k_tgt_flags));
+        const unsigned aimed = rd<uint8_t>(k_tgt_actor), can = rd<uint16_t>(k_tgt_mask);
+        const int cur = aimed < 3 ? panel_place((int)aimed) : (int)aimed;
+        unsigned mask = can & ~7u;
+        for (int s = 0; s < 3; s++) if ((can >> s & 1u) && panel_place(s) >= 0) mask |= 1u << panel_place(s);
+        snprintf(b, sizeof b, ",\"tgt\":{\"cur\":%d,\"mode\":%u,\"mask\":%u,\"flags\":%u}", cur, rd<uint8_t>(k_tgt_mode), mask, rd<uint16_t>(k_tgt_flags));
         j += b;
     }
     if (g.goal != G_NONE && !g.by_auto) j += ",\"busy\":1";
@@ -498,7 +531,7 @@ extern "C" void ff7_bm_tick() {
         if (g_hand.used && !battle) g_hand.clear();   // a new battle, a new layout
         {
             std::lock_guard<std::mutex> lk(g_tap_lock);
-            if (g_tap_new) { g_tap_new = false; set_goal(g_tap); g_auto_own = -1; }   // the turn is the player's now
+            if (g_tap_new) { g_tap_new = false; set_goal(tapped(g_tap)); g_auto_own = -1; }   // the turn is the player's now
         }
         if (s.goal != G_NONE && !s.by_auto) ff7_bm_player_input();   // the 3 s count from when a tap is done
         else if (s.goal != G_NONE && auto_stop(battle)) set_goal(Steer{});

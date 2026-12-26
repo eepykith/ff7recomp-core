@@ -198,6 +198,30 @@ int main() {
         check(own, "the reels and a manipulated enemy's attacks need the game's own");
         wr<uint8_t>(k_slot, 3); check(!ff7_bm_undrawn_window(), "not with nobody's turn"); st(-1);
     }
+    // ---- an empty place in the party: the panels' numbers leave it out ----
+    {
+        const auto has = [](const char *what) { return ff7_bm_json().find(what) != std::string::npos; };
+        const auto party = [](int a, int b, int c) { const int p[3] = { a, b, c }; for (int i = 0; i < 3; i++) g_save.party_members[i] = (char)p[i]; };
+        const auto start = [&](int a, int b, int c) {
+            Game m = fresh(1); ff7_booster_auto = 0; party(a, b, c);
+            for (int i = 0; i < 3; i++) wr<uint8_t>(k_rec + k_rec_stride * i + 0x1B, (uint8_t)(10 + i));
+            wr<uint16_t>(0x9A889E, 4); wr<uint8_t>(k_slot, 2); return m;
+        };
+        Game m = start(0, 3, 2);
+        check(has("\"who\":2") && has("\"lim\":[10,11,12],\"ready\":4"), "a full party: the game's own numbers");
+        m = start(0xFF, 3, 2);         // Cloud blown away
+        check(has("\"who\":1") && has("\"lim\":[11,12,0],\"ready\":2"), "the first gone: the others move up");
+        st(0); wr<uint8_t>(k_tgt_mode, 0); wr<uint16_t>(k_tgt_mask, 0x0036); wr<uint8_t>(k_tgt_actor, 1);
+        check(has("\"cur\":0,\"mode\":0,\"mask\":51"), "so do the targets");
+        wr<uint8_t>(k_tgt_actor, 4); check(has("\"cur\":4"), "the enemies keep theirs");
+        m = start(0, 0xFF, 2); check(has("\"who\":1") && has("\"lim\":[10,12,0]"), "a gap in the middle");
+        m = start(0xFF, 3, 2); wr<uint8_t>(k_slot, 1); check(has("\"who\":0"), "the second place is the first there");
+        const auto to = [](int kind, int a) { Steer s; s.goal = (Goal)kind; s.a = a; s = tapped(s); return s.goal == G_NONE ? -1 : s.a; };
+        check(to(G_TARGET, 0) == 1 && to(G_TARGET, 1) == 2 && to(G_TARGET, 2) == -1 && to(G_TARGET, 5) == 5, "a tapped target is who was tapped");
+        check(to(G_SWITCH, 0) == 1 && to(G_SWITCH, 1) == 2 && to(G_CMD, 0) == 0 && to(G_LIST, 2) == 2, "a switch too, and nothing else changes");
+        party(0, 3, 2); check(to(G_TARGET, 0) == 0 && to(G_SWITCH, 2) == 2, "a full party: as before");
+        st(-1);
+    }
     printf(g_failed ? "%d failed\n" : "all passed\n", g_failed);
     return g_failed != 0;
 }
