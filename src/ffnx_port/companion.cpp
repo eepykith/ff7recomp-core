@@ -495,6 +495,12 @@ int game_shown_hp(int i, int cur, int max) {
     return v <= max ? v : cur;   // a record not set up for this battle: the real HP
 }
 
+// A party member's MP the same way: the record's next field, set with the HP as the number comes up (0x437299).
+int shown_mp(int i, int cur, int max) {
+    const int v = *(const uint16_t *)G2H((k_shown_hp + 2 + k_shown_stride * i));
+    return v <= max ? v : cur;
+}
+
 // once per frame on the game thread
 void hp_hold_frame(bool battle) {
     if (!battle || !ff7_externals.battle_context) {
@@ -610,7 +616,7 @@ std::string build_snapshot() {
         bool queued = false;
         if (battle) {
             const battle_actor_vars &a = ff7_externals.battle_context->actor_vars[slot];
-            if (a.maxHP > 0) { hp = (unsigned)shown_hp(slot, a.currentHP, a.maxHP); mhp = (unsigned)a.maxHP; mp = a.currentMP; mmp = a.maxMP; }
+            if (a.maxHP > 0) { hp = (unsigned)shown_hp(slot, a.currentHP, a.maxHP); mhp = (unsigned)a.maxHP; mp = (unsigned)shown_mp(slot, a.currentMP, a.maxMP); mmp = a.maxMP; }
             atb = *(const uint16_t *)G2H((k_atb + k_atb_stride * slot));
             // Queued: ATB full, but out of the ready line (0x7C2AD0, battle_menu.cpp), so a
             // command is chosen and waits its turn; the bar stays full until the action plays.
