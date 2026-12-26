@@ -304,6 +304,8 @@ void auto_tick(bool battle) {
     if (g.goal != G_NONE) return;
     const bool commands = st >= 1 && st <= 3;  // the command menu (2, 3: the hand on Change, Defend)
     if (commands) g_auto_own = -1;             // the turn is open again: what comes next is the player's until it chooses
+    // the gauge can fill while OK on Attack isn't taken yet: that OK opens the Limits instead
+    if (st == 0x18 || st == 0x1A || st == 0x1B) g_auto_limit = true;
     if (player_busy()) { g_auto_timer = k_auto_delay; return; }
     if (--g_auto_timer > 0) return;
     g_auto_timer = k_auto_delay;
