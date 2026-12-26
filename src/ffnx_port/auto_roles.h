@@ -7,11 +7,11 @@
 //   an easy fight, little MP, no such magic                 Attack only (a caster: Aggressive)
 //
 // There is one healer, the best of those who can (a member set to Balanced or Defensive before one on Auto),
-// and they stay it until they can't or another is clearly better. Somebody else helps when the healer can't,
-// has chosen already and it isn't enough, or is not up yet while someone is nearly down. What counts as a hard
-// or an easy fight comes from the HP the party loses in a round and the rounds the enemies will last, so it
-// holds for any enemy, a mod's too; each of these is left later than it is entered. A boss's (boss_fight) is hard from
-// the first turn, so barriers come early, and more MP is spent on it than on an ordinary one.
+// and they stay it until they can't or another is clearly better. Somebody else helps when the healer can't, would
+// spend an item where they have the spell, has chosen already and it isn't enough, or is not up yet while someone is
+// nearly down. What counts as a hard or an easy fight comes from the HP the party loses in a round and the rounds the
+// enemies will last, so it holds for any enemy, a mod's too; each of these is left later than it is entered. A boss's
+// (boss_fight) is hard from the first turn, so barriers come early, and more MP is spent on it than on an ordinary one.
 #pragma once
 
 struct Roles {
@@ -114,13 +114,20 @@ int choose_healer() {
 
 bool is_healer(int slot) { return choose_healer() == slot; }
 
-// Is there somebody this member can help now, those counted out whom a waiting action helps?
-bool can_help(int s, int pct) {
-    if (!is_able(s)) return false;
+// What this member can do now for those who need it, not counting those a waiting action helps; an Ether for a spell.
+Plan help_of(int s, int pct) {
+    if (!is_able(s)) return Plan{};
     bool dry = false;
-    if (plan_care(s, pct, &dry).kind != Plan::NONE) return true;
-    if (plan_cure(s, g_roles.easy || low_mp(s) ? 35 : 20, &dry).kind != Plan::NONE) return true;
-    return dry && plan_ether(s, STANCE_BALANCED, false).kind != Plan::NONE;
+    Plan p = plan_care(s, pct, &dry);
+    if (p.kind == Plan::NONE) p = plan_cure(s, g_roles.easy || low_mp(s) ? 35 : 20, &dry, g_roles.easy ? 35 : 15);
+    if (p.kind == Plan::NONE && dry) p = plan_ether(s, STANCE_BALANCED, false);
+    return p;
+}
+bool can_help(int s, int pct) { return help_of(s, pct).kind != Plan::NONE; }
+// This one has the spell where the healer would spend an item?
+bool saves_item(int slot, int healer, int pct) {
+    const Plan p = help_of(slot, pct);
+    return p.kind != Plan::NONE && p.window != k_win_item && help_of(healer, pct).window == k_win_item;
 }
 bool someone_nearly_down(int self) {
     for (int i = 0; i < 3; i++) {
@@ -155,6 +162,7 @@ bool good_magic(int slot, bool now) {
 
 int role_of(int slot) {
     Roles &r = g_roles;
+    g_support_turn[slot] = false;
     judge_fight(slot);
     const int healer = choose_healer();
     const bool tough = r.heavy || r.hard, low = low_mp(slot);
@@ -163,12 +171,16 @@ int role_of(int slot) {
         if (can_help(slot, 50)) return STANCE_BALANCED;
         if (low && plan_ether(slot, STANCE_BALANCED, false).kind != Plan::NONE) return STANCE_BALANCED;
     } else if (can_help(slot, 50)) {
-        if (healer < 0 || has_chosen(healer) || !can_help(healer, 50) || (someone_nearly_down(slot) && (!in_ready_line(healer) || more_than_one_turn(healer)))) return STANCE_BALANCED;
+        if (healer < 0 || has_chosen(healer) || !can_help(healer, 50) || saves_item(slot, healer, 50) || (someone_nearly_down(slot) && (!in_ready_line(healer) || more_than_one_turn(healer)))) return STANCE_BALANCED;
     }
     if (slot != healer && tough && !low && !g_guarded[slot] && plan_support(slot, S_BARRIERS | S_REGEN).kind != Plan::NONE &&
         !gives_barriers(healer)) {
-        bool dry = false;                      // Defensive heals as well, and that is the healer's
-        if (plan_care(slot, 70, &dry).kind == Plan::NONE && plan_cure(slot, 1, &dry).kind == Plan::NONE && !dry) return STANCE_DEFENSIVE;
+        bool dry = false;                      // Defensive heals as well, and that is the healer's; so no items either
+        const SpellsOnly only;
+        if (plan_care(slot, 70, &dry).kind == Plan::NONE && plan_cure(slot, 1, &dry).kind == Plan::NONE && !dry) {
+            g_support_turn[slot] = true;
+            return STANCE_DEFENSIVE;
+        }
     }
     // the healer keeps half of theirs; against a boss it is there to be spent
     const double have = (double)actor(slot).currentMP / std::max<int>(1, std::min<int>(actor(slot).maxMP, 999));

@@ -89,10 +89,26 @@ struct Game {
 };
 
 static void command(int i, int id) { wr<uint8_t>(k_rec + 0x4C + 6 * i, (uint8_t)id); }
+static void item_row(int id, int target, int formula, int power, int chance, uint32_t status, int elements, int special, int restrict_ = 0) {
+    const uint32_t r = k_item_rows + 0x1C * id;
+    wr<uint16_t>(r + 0xA, (uint16_t)restrict_); wr<uint8_t>(r + 0xC, (uint8_t)target); wr<uint8_t>(r + 0xE, (uint8_t)formula); wr<uint8_t>(r + 0xF, (uint8_t)power);
+    wr<uint8_t>(r + 0x11, (uint8_t)chance); wr<uint32_t>(r + 0x14, status); wr<uint16_t>(r + 0x18, (uint16_t)elements); wr<uint16_t>(r + 0x1A, (uint16_t)special);
+}
+enum { POTION = 0, HI_POTION, X_POTION, ETHER, TURBO_ETHER, ELIXIR, MEGALIXIR, PHOENIX, ANTIDOTE, SOFT, ECHO = 0xC, HYPER, REMEDY = 0xF, EYE_DROP = 0x34, GREENS = 0x3E, TENT = 0x46 };
+// the game's own (KERNEL.BIN)
+static void item_rows() {
+    std::memset(g_guest + k_item_rows, 0xFF, 0x1C * 128);
+    item_row(POTION, 1, 0x26, 5, 0xFF, ~0u, 0x200, 0xFFFF); item_row(HI_POTION, 1, 0x26, 25, 0xFF, ~0u, 0x200, 0xFFFF); item_row(X_POTION, 1, 0x24, 32, 0xFF, ~0u, 0x200, 0xFFFF);
+    item_row(ETHER, 1, 0x26, 5, 0xFF, ~0u, 0x200, 0xFFFE); item_row(TURBO_ETHER, 1, 0x24, 32, 0xFF, ~0u, 0x200, 0xFFFE);
+    item_row(ELIXIR, 1, 8, 32, 0xFF, ~0u, 0x200, 0xFFFF); item_row(MEGALIXIR, 5, 8, 32, 0xFF, ~0u, 0x200, 0xFFFE); item_row(PHOENIX, 1, 0x24, 8, 0x7F, 1, 0x200, 0xFEFF);
+    item_row(ANTIDOTE, 1, 0x47, 0, 0x7F, 8, 0xFFFF, 0xFFFF); item_row(SOFT, 1, 0x47, 0, 0x7F, 0x6000, 0xFFFF, 0xFFFF); item_row(ECHO, 1, 0x47, 0, 0x7F, 0x80, 0xFFFF, 0xFFFF);
+    item_row(HYPER, 0x11, 0x47, 0, 0x3F, 0x20, 0xFFFF, 0xFFFF); item_row(REMEDY, 1, 0x47, 0, 0x7F, 0x068078FC, 0xFFFF, 0xFFFF); item_row(EYE_DROP, 1, 0x47, 0, 0x7F, 1u << 26, 0xFFFF, 0xFFFF);
+    item_row(GREENS, 3, 0x26, 5, 0xFF, ~0u, 0x200, 0xFFFF); item_row(TENT, 1, 0x26, 25, 0xFF, ~0u, 0x200, 0xFFFF, 2);
+}
 static Game fresh(int first) {
     std::memset(g_guest + 0xDB0000, 0, 0x20000);
     std::memset(g_guest + 0x9A8000, 0, 0x6000);
-    ff7_booster_stance = STANCE_ATTACK; ff7_booster_ethers = 2; auto_forget();
+    ff7_booster_stance = STANCE_ATTACK; ff7_booster_items = 2; ff7_booster_items_keep = 3; item_rows(); auto_forget();
     for (int i = 0; i < 3; i++) { g_sent[i] = Sent{}; g_guarded[i] = false; }
     g = Steer{}; g_tap_new = false; g_held = false; g_up = 1000; g_auto_own = -1; g_auto_timer = g_auto_closed = 0;
     g_pad = 0; g_mode.driver_mode = MODE_BATTLE;
@@ -127,6 +143,7 @@ static void learn(int slot, int window, int i, int all = 0) {
     wr<uint8_t>(e, (uint8_t)i); wr<uint8_t>(e + 1, (uint8_t)attack_data(attack).cost); wr<uint8_t>(e + 2, (uint8_t)all);
     wr<uint8_t>(e + 5, (uint8_t)flags); wr<uint8_t>(e + 6, 0);
 }
+// entry i of the item list
 static void ethers(int i, int id, int count) {
     wr<uint16_t>(k_items + 6 * i, (uint16_t)id); wr<uint8_t>(k_items + 6 * i + 2, (uint8_t)count);
     wr<uint8_t>(k_items + 6 * i + 3, 1); wr<uint8_t>(k_items + 6 * i + 4, 0);
@@ -969,20 +986,106 @@ int main() {
         m = fight(STANCE_AUTO); big(500); run(m, 200); ff7_booster_auto = 0; run(m, 2);
         check(now(0) == -1, "nothing told with auto battle off");
     }
-    {   // Ethers: the player's setting, and never the last three
+    {   // Items: the player's setting, and never the last ones, by Ethers
         const auto low = [&](int setting, int count, bool is_boss) {
-            Game m = fight(STANCE_AGGRESSIVE); learn(0, 6, FIRE); who[0].currentMP = 9; ethers(7, 3, count); ff7_booster_ethers = setting; if (is_boss) boss(); return m;
+            Game m = fight(STANCE_AGGRESSIVE); learn(0, 6, FIRE); who[0].currentMP = 9; ethers(7, 3, count); ff7_booster_items = setting; if (is_boss) boss(); return m;
         };
         Game m = low(2, 4, false); run(m, 200); check(m.list == 5, "any fight: an Ether when there are more than three");
         m = low(2, 3, false); run(m, 200); check(attacked(m), "but not the last three");
         m = low(2, 2, false); ethers(9, 3, 2); run(m, 200); check(m.list == 5, "counted over all their places");
-        m = low(2, 4, false); choose(1, 4, 3, 2); run(m, 200); check(attacked(m), "less those another is about to drink");
+        m = low(2, 4, false); choose(1, 4, 3, 2); run(m, 200); check(m.list == 5, "one another is about to drink is gone from the list already");
         m = low(1, 9, false); run(m, 200); check(attacked(m), "boss fights: none in an ordinary one");
         m = low(1, 9, true); run(m, 200); check(m.list == 5, "but against a boss");
         m = low(1, 3, true); run(m, 200); check(attacked(m), "three are kept there, too");
         m = low(0, 99, true); run(m, 200); check(attacked(m), "never: none at all");
-        m = fight(STANCE_BALANCED); learn(0, 6, CURE2); who[0].currentMP = 9; who[1].currentHP = 100; ethers(7, 3, 9); ff7_booster_ethers = 1; run(m, 200);
+        m = fight(STANCE_BALANCED); learn(0, 6, CURE2); who[0].currentMP = 9; who[1].currentHP = 100; ethers(7, 3, 9); ff7_booster_items = 1; run(m, 200);
         check(attacked(m), "nor for a cure that can't be paid");
+    }
+    {   // the other items
+        const auto item = [&](const Game &m, int i, int to) { return cast(m, 5, i, to, false); };
+        for (int stance : { STANCE_BALANCED, STANCE_DEFENSIVE, STANCE_AUTO }) {
+            Game m = fight(stance); ethers(0, HI_POTION, 9); ethers(2, POTION, 9); who[1].maxHP = 200; who[1].currentHP = 90; run(m, 200);
+            check(item(m, 2, 1), "no healing spell: a Potion where that is enough");
+            m = fight(stance); ethers(0, POTION, 9); ethers(2, HI_POTION, 9); who[1].currentHP = 250; run(m, 200); check(item(m, 2, 1), "a Hi-Potion where it isn't");
+            m = fight(stance); ethers(0, X_POTION, 9); ethers(1, ELIXIR, 9); ethers(2, MEGALIXIR, 9); ethers(3, GREENS, 9); ethers(4, TENT, 9); wr<uint8_t>(k_items + 6 * 4 + 4, 2); who[1].currentHP = 100; run(m, 200);
+            check(attacked(m), "never one that restores everything, one for the enemies, or one for the camp");
+            m = fight(stance); ethers(0, POTION, 9); learn(0, 6, CURE2); who[1].currentHP = 250; run(m, 200); check(cast(m, 6, CURE2, 1, false), "a spell before an item");
+            m = fight(stance); ethers(0, HI_POTION, 9); ethers(1, ETHER, 9); learn(0, 6, CURE2); who[0].currentMP = 3; who[1].currentHP = 250; run(m, 200); check(item(m, 0, 1), "no MP for it: the item, not an Ether for the next turn");
+            m = fight(stance); ethers(0, HI_POTION, 9); learn(0, 6, CURE2); who[0].statusMask = S_SILENCE; who[1].currentHP = 250; run(m, 200); check(item(m, 0, 1), "nor a silence stops an item");
+            m = fight(stance); ethers(3, PHOENIX, 9); ethers(0, HI_POTION, 9); who[1].currentHP = 0; who[2].currentHP = 200; run(m, 200); check(item(m, 3, 1), "Phoenix Down for the fallen first");
+            m = fight(stance); ethers(3, PHOENIX, 9); learn(0, 6, CURE2); who[1].currentHP = 0; who[2].currentHP = 200; run(m, 200); check(item(m, 3, 1), "also from who only has a Cure");
+            m = fight(stance); ethers(3, PHOENIX, 9); learn(0, 6, LIFE); who[1].currentHP = 0; run(m, 200); check(cast(m, 6, LIFE, 1, false), "Life before a Phoenix Down");
+            m = fight(stance); ethers(3, PHOENIX, 9); who[1].currentHP = 200; run(m, 200); check(attacked(m), "no Phoenix Down on who is up");
+            m = fight(stance); ethers(3, PHOENIX, 3); who[1].currentHP = 0; run(m, 200); check(attacked(m), "the last three of each are kept");
+            m = fight(stance); ethers(3, PHOENIX, 1); ff7_booster_items_keep = 0; who[1].currentHP = 0; run(m, 200); check(item(m, 3, 1), "none, when the player says so");
+            m = fight(stance); ethers(3, PHOENIX, 20); ff7_booster_items_keep = 20; who[1].currentHP = 0; run(m, 200); check(attacked(m), "or twenty");
+            m = fight(stance); ethers(3, PHOENIX, 21); ff7_booster_items_keep = 20; who[1].currentHP = 0; run(m, 200); check(item(m, 3, 1), "and what is over them is used");
+            m = fight(stance); ethers(3, PHOENIX, 9); ff7_booster_items = 0; who[1].currentHP = 0; run(m, 200); check(attacked(m), "never");
+            m = fight(stance); ethers(3, PHOENIX, 9); ff7_booster_items = 1; who[1].currentHP = 0; run(m, 200); check(attacked(m), "not in an ordinary fight");
+            m = fight(stance); ethers(3, PHOENIX, 9); ff7_booster_items = 1; boss(); who[1].currentHP = 0; run(m, 200); check(item(m, 3, 1), "but against a boss");
+            // statuses
+            m = fight(stance); ethers(0, REMEDY, 9); ethers(1, SOFT, 9); who[1].statusMask = S_SLOWNUMB; run(m, 200); check(item(m, 1, 1), "Soft for Slow-numb, not a Remedy");
+            m = fight(stance); ethers(0, REMEDY, 9); who[1].statusMask = S_SLOWNUMB; run(m, 200); check(item(m, 0, 1), "a Remedy without one");
+            m = fight(stance); ethers(1, SOFT, 9); who[2].statusMask = S_PETRIFY; run(m, 200); check(item(m, 1, 2), "Soft for one turned to stone");
+            m = fight(stance); ethers(1, SOFT, 9); learn(0, 6, ESUNA); who[1].statusMask = S_SLOWNUMB; run(m, 200); check(cast(m, 6, ESUNA, 1, false), "Esuna before it");
+            m = fight(stance); ethers(0, REMEDY, 9); ethers(2, HYPER, 9); who[1].statusMask = S_POISON; run(m, 200); check(attacked(m), "no Remedy for a Poison");
+            m = fight(stance); ethers(0, REMEDY, 9); ethers(4, ANTIDOTE, 9); who[1].statusMask = S_POISON | S_REFLECT; run(m, 200); check(item(m, 4, 1), "an Antidote, and Reflect doesn't matter");
+            m = fight(stance); ethers(4, ANTIDOTE, 9); who[1].statusMask = S_POISON | S_RESIST; run(m, 200); check(attacked(m), "none through Resist");
+            m = fight(stance); ethers(4, EYE_DROP, 9); who[1].statusMask = S_BLIND; run(m, 200); check(item(m, 4, 1), "Eye drop for Darkness");
+            m = fight(stance); ethers(0, HI_POTION, 9); who[1].currentHP = 200; who[1].statusMask = S_SHIELD; run(m, 200); check(attacked(m), "no Potion through a Shield");
+            // the graver first, if only an item can help there
+            m = fight(stance); ethers(1, SOFT, 9); learn(0, 6, POISONA); who[1].statusMask = S_SLOWNUMB; who[2].statusMask = S_POISON; run(m, 200); check(item(m, 1, 1), "Soft for Slow-numb before Poisona for another");
+            m = fight(stance); ethers(1, SOFT, 9); learn(0, 6, POISONA); who[1].statusMask = S_SLOWNUMB | S_POISON; run(m, 200); check(item(m, 1, 1), "and for the same one");
+            m = fight(stance); ethers(4, EYE_DROP, 9); learn(0, 6, POISONA); who[1].statusMask = S_BLIND; who[2].statusMask = S_POISON; run(m, 200); check(cast(m, 6, POISONA, 2, false), "else the spell");
+            m = fight(stance); ethers(0, HI_POTION, 9); learn(0, 6, CURE2); who[1].currentHP = 50; who[1].statusMask = S_REFLECT; who[2].currentHP = 400; run(m, 200); check(item(m, 0, 1), "a Hi-Potion for one nearly down whom Cure2 would bounce off");
+            m = fight(stance); ethers(0, HI_POTION, 9); learn(0, 6, CURE2); who[1].currentHP = 400; who[1].statusMask = S_REFLECT; who[2].currentHP = 350; run(m, 200); check(cast(m, 6, CURE2, 2, false), "not when they are only hurt");
+            // the last blow
+            m = fight(stance); ethers(0, HI_POTION, 9); who[4].currentHP = 50; who[5].currentHP = 0; who[1].currentHP = 400; run(m, 200); check(attacked(m), "no Potion when an Attack ends the fight");
+            m = fight(stance); ethers(0, HI_POTION, 9); who[4].currentHP = who[5].currentHP = 50; who[1].currentHP = 400; run(m, 200); check(item(m, 0, 1), "one more enemy: it doesn't");
+            m = fight(stance); ethers(3, PHOENIX, 9); who[4].currentHP = 50; who[5].currentHP = 0; who[1].currentHP = 0; run(m, 200); check(item(m, 3, 1), "but the fallen first");
+            // what is on its way
+            m = fight(stance); ethers(0, HI_POTION, 9); who[1].currentHP = 200; choose(2, 4, HI_POTION, 2); run(m, 200); check(attacked(m), "not a second for the same one, be it the player's");
+            m = fight(stance); ethers(0, HI_POTION, 9); who[1].currentHP = 200; who[2].statusMask = S_CONFUSED; choose(2, 4, HI_POTION, 2); run(m, 200); check(item(m, 0, 1), "but don't count on one from the confused");
+            m = fight(stance); ethers(3, PHOENIX, 9); who[1].currentHP = 0; choose(2, 4, PHOENIX, 2); run(m, 200); check(attacked(m), "nor a second Phoenix Down");
+            for (uint32_t held : { S_PETRIFY, 1u << 2, 1u << 10, 1u << 25 }) {     // one who can't act keeps it: stone, asleep, stopped, paralysed
+                m = fight(stance); ethers(3, PHOENIX, 9); who[1].currentHP = 0; who[2].statusMask = held; waiting(k_parked + 8 * 2, 6, 2, 4, PHOENIX, 2); run(m, 200); check(item(m, 3, 1), "but don't wait for one who can't act to revive them");
+                m = fight(stance); ethers(0, HI_POTION, 9); who[1].currentHP = 200; who[2].statusMask = held; waiting(k_parked + 8 * 2, 6, 2, 4, HI_POTION, 2); run(m, 200); check(item(m, 0, 1), "nor to heal them");
+            }
+            m = fight(stance); ethers(3, PHOENIX, 9); who[0].currentHP = 0; run(m, 300); check(m.cmd < 0 && !m.list && st() == 1, "one who is down, though it isn't seen yet, chooses nothing");
+            who[0].currentHP = 900; who[1].currentHP = 0; run(m, 200); check(item(m, 3, 1), "until they are up again");
+            // who can be helped, when the worst hurt can't
+            m = fight(stance); ethers(0, POTION, 9); who[1].maxHP = 1500; who[1].currentHP = 600; who[2].maxHP = 950; who[2].currentHP = 427; run(m, 200); check(item(m, 0, 2), "a Potion for the one it is enough for");
+            m = fight(stance); ethers(1, SOFT, 9); who[1].statusMask = S_SLOWNUMB; choose(2, 4, SOFT, 2); run(m, 200); check(attacked(m), "nor a second Soft");
+            // the list changes while it is open: given back to another place, or stolen
+            m = fight(stance); ethers(5, PHOENIX, 9); who[1].currentHP = 0; until(m, 5); ethers(5, 0xFFFF, 0); ethers(2, PHOENIX, 9); run(m, 300); check(m.entry == 2 && m.target == 1, "found where it is now");
+            m = fight(stance); ethers(5, PHOENIX, 4); who[1].currentHP = 0; until(m, 5); ethers(5, PHOENIX, 3); run(m, 600); check(ended_in_attack(m), "one stolen: the last three stay");
+            m = fight(stance); ethers(5, PHOENIX, 9); who[1].currentHP = 0; until(m, 0); who[1].currentHP = 300; run(m, 600); check(m.target != 1, "up again meanwhile: not used");
+            m = fight(stance); ethers(0, HI_POTION, 9); wr<uint8_t>(k_rec + 0x4C + 6 + 3, 0); m.cmd = -1; for (int i = 0; i < 16; i++) if (rd<uint8_t>(k_rec + 0x4C + 6 * i) == 4) wr<uint8_t>(k_rec + 0x4C + 6 * i, 0x17);
+            who[1].currentHP = 100; run(m, 200); check(attacked(m), "W-Item is the player's");
+        }
+        for (int stance : { STANCE_ATTACK, STANCE_AGGRESSIVE }) {
+            Game m = fight(stance); ethers(0, HI_POTION, 9); ethers(1, PHOENIX, 9); who[1].currentHP = 100; who[2].currentHP = 0; run(m, 200); check(attacked(m), "Attack only and Aggressive don't");
+        }
+        // on Auto who can cast is still the one to heal
+        Game m = fight(STANCE_AUTO); ethers(0, HI_POTION, 9); learn(1, 6, CURE2); who[2].currentHP = 400; wr<uint8_t>(k_ready, 1); wr<uint8_t>(k_ready + 1, 0xFF); run(m, 200);
+        check(attacked(m), "the healer is up and will see to it");
+        m = fight(STANCE_AUTO); ethers(0, HI_POTION, 9); learn(1, 6, CURE2); who[1].currentHP = 0; who[2].currentHP = 200; run(m, 200); check(item(m, 0, 2), "the healer down: an item from the others");
+        // ... but not with an item where another has the spell
+        const auto ready = [&](int who_) { wr<uint8_t>(k_ready, (uint8_t)who_); wr<uint8_t>(k_ready + 1, 0xFF); };
+        for (int healer_up : { 0, 1 }) {
+            m = fight(STANCE_AUTO); ethers(3, PHOENIX, 9); learn(0, 6, LIFE); learn(1, 6, CURE2); who[2].currentHP = 0; if (healer_up) ready(1); run(m, 200); check(cast(m, 6, LIFE, 2, false), "Life before the healer's Phoenix Down");
+            m = fight(STANCE_AUTO); ethers(3, PHOENIX, 9); learn(0, 6, LIFE); learn(1, 6, CURE2); who[2].currentHP = 0; who[1].currentHP = 400; if (healer_up) ready(1); run(m, 200); check(cast(m, 6, LIFE, 2, false), "also when the healer has someone to heal besides");
+            m = fight(STANCE_AUTO); ethers(1, SOFT, 9); learn(0, 6, ESUNA); learn(1, 6, CURE2); who[2].statusMask = S_SLOWNUMB; if (healer_up) ready(1); run(m, 200); check(cast(m, 6, ESUNA, 2, false), "Esuna before the healer's Soft");
+        }
+        // barriers go on while the healer heals, whatever is in the bag
+        m = fight(STANCE_AUTO); boss(); ethers(0, HI_POTION, 9); learn(0, 6, WALL); learn(1, 6, CURE2); who[2].currentHP = 400; ready(1); run(m, 200); check(m.list == 6 && m.entry == WALL, "Wall, and the healer heals");
+        m = fight(STANCE_AUTO); boss(); ethers(4, ANTIDOTE, 9); learn(0, 6, WALL); learn(1, 6, ESUNA); who[2].statusMask = S_POISON; ready(1); run(m, 200); check(m.list == 6 && m.entry == WALL, "Wall, and the healer cures");
+        // a mod's: Phoenix Down for all, a Potion that hurts
+        m = fight(STANCE_BALANCED); ethers(0, HI_POTION, 9); item_row(HI_POTION, 1, 0x26, 25, 0xFF, ~0u, 0xFFFF, 0xFFFF); who[1].currentHP = 100; run(m, 200); check(attacked(m), "an item that does something else in a mod");
+        fight(STANCE_BALANCED); wr<uint16_t>(k_rec + k_rec_stride + 0x42, 0x200); check(item_does(POTION, 0, 1).hp == 0, "nor on who absorbs healing");
+        wr<uint16_t>(k_rec + k_rec_stride + 0x42, 0); check(item_does(POTION, 0, 1).hp == 100 && item_does(HI_POTION, 0, 1).hp == 500 && item_does(ETHER, 0, 1).mp == 100, "the amounts");
+        // the smallest Ether that does
+        m = fight(STANCE_AGGRESSIVE); learn(0, 6, FIRE); item_row(TURBO_ETHER, 1, 0x26, 25, 0xFF, ~0u, 0x200, 0xFFFE); ethers(0, TURBO_ETHER, 9); ethers(1, ETHER, 9); who[0].currentMP = 9; who[0].maxMP = 100; run(m, 200); check(m.list == 5 && m.entry == 1, "the smaller one when it is enough");
     }
     {   // a boss
         fight(STANCE_AUTO); check(!boss_fight(), "an ordinary fight");
@@ -1110,6 +1213,8 @@ int main() {
         m = fight(STANCE_AUTO); learn(0, 6, FIRE); who[0].currentMP = 90; told(m, 1, 0, 0x10, "saves MP", "Auto saving MP");
         m = fight(STANCE_AGGRESSIVE, 0x14); m.next = 2; boss(); told(m, 0x14, 1, 0x10, "boss", "a Limit for a boss");
         m = fight(STANCE_AGGRESSIVE); learn(0, 6, FIRE); ethers(7, 3, 9); who[0].currentMP = 9; told(m, 4, 3, 1, "low MP", "an Ether");
+        m = fight(STANCE_BALANCED); ethers(7, HI_POTION, 9); who[1].currentHP = 380; told(m, 4, HI_POTION, 2, "38% HP", "a Potion");
+        m = fight(STANCE_BALANCED); ethers(7, PHOENIX, 9); who[1].currentHP = 0; told(m, 4, PHOENIX, 2, "fallen", "a Phoenix Down");
         m = fight(STANCE_BALANCED); learn(0, 6, CURE2); who[1].currentHP = 380; until(m, 0); ff7_bm_player_input(); m.turns++; st(-1); told(m, 2, CURE2, 2, "", "never for the player's own choice");
         for (uint32_t gone : { (uint32_t)S_CONFUSED, (uint32_t)S_BERSERK }) {
             m = fight(STANCE_BALANCED); learn(0, 6, CURE2); who[1].currentHP = 380; until(m, 6); st(-1); who[0].statusMask = gone; choose(0, 1, 0, 0x10); run(m, 1);

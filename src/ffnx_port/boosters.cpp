@@ -32,7 +32,8 @@ extern "C" {
 int ff7_booster_battle = 0;     // battle enhancement on
 extern int ff7_booster_auto;     // battle_menu.cpp: the party fights by itself ...
 extern int ff7_booster_stance;   // ... and how: 0 attack only, 1 aggressive, 2 balanced, 3 defensive, 4 auto
-extern int ff7_booster_ethers;   // ... when it drinks Ethers: 0 never, 1 against bosses, 2 in any fight
+extern int ff7_booster_items;    // ... when it uses items: 0 never, 1 against bosses, 2 in any fight
+extern int ff7_booster_items_keep;   // ... and how many of each it leaves
 extern int ff7_booster_stance_of[9];   // ... a character's own, -1 the party's
 int ff7r_always_run = 0;        // field: moving runs, holding run walks (boosters.txt alwaysrun=on, GitHub #72;
                                 // read by FFNx ff7/field/model.cpp, tools/ffnx_edit_android.py)
@@ -196,9 +197,12 @@ void read_defaults() {
         } else if (!std::strncmp(key, "stance", 6) && key[6] >= '0' && key[6] <= '8' && !key[7]) {
             const int n = std::atoi(val);
             if (n >= 0 && n <= 4) ff7_booster_stance_of[key[6] - '0'] = n;   // stance3=2: Aerith's own
-        } else if (!std::strcmp(key, "ethers")) {
+        } else if (!std::strcmp(key, "items")) {
             const int n = std::atoi(val);
-            if (n >= 0 && n <= 2) ff7_booster_ethers = n;   // Settings > Game boosters > Auto battle > Ethers
+            if (n >= 0 && n <= 2) ff7_booster_items = n;   // Settings > Game boosters > Auto battle > Items
+        } else if (!std::strcmp(key, "itemskeep")) {
+            const int n = std::atoi(val);
+            if (n >= 0 && n <= 99) ff7_booster_items_keep = n;   // ... > Always keep
         } else if (!std::strcmp(key, "frameskip")) {
             g_frameskip = std::strcmp(val, "off") != 0;
         } else if (!std::strcmp(key, "catchup")) {
@@ -289,10 +293,11 @@ extern "C" void ff7_boosters_command(int cmd) {
         show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Auto battle stance: %s", names[ff7_booster_stance]);
         break;
     }
-    case 20: case 21: case 22:   // when auto battle drinks Ethers
-        ff7_booster_ethers = cmd - 20;
+    case 20: case 21: case 22:   // when auto battle uses items
+        ff7_booster_items = cmd - 20;
         break;
     default:
+        if (cmd >= 200 && cmd <= 299) ff7_booster_items_keep = cmd - 200;   // how many of each item it leaves
         // a character's own stance: 100 + 8 * who + stance, 7 back to the party's
         if (cmd >= 100 && cmd < 172 && (((cmd - 100) & 7) <= 4 || ((cmd - 100) & 7) == 7)) {
             const int n = (cmd - 100) & 7;

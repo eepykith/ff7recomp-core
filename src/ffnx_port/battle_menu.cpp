@@ -65,7 +65,8 @@ extern uint32_t kernel2_section_counter;
 extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // src/android
 extern "C" { int ff7_booster_auto = 0; }   // auto battle on (boosters.cpp switches it; off at each start)
 extern "C" { int ff7_booster_stance = 0; } // ... and how it fights (auto_stance.h): 0 attack only, 1 aggressive, 2 balanced, 3 defensive, 4 auto
-extern "C" { int ff7_booster_ethers = 1; }     // ... when it may drink Ethers: 0 never, 1 against bosses, 2 in any fight
+extern "C" { int ff7_booster_items = 1; }      // ... when it may use items (auto_items.h): 0 never, 1 against bosses, 2 in any fight
+extern "C" { int ff7_booster_items_keep = 3; } // ... and how many of each it leaves
 extern "C" { int ff7_booster_stance_of[9] = { -1, -1, -1, -1, -1, -1, -1, -1, -1 }; } // ... a character's own (0 Cloud .. 8 Cid); -1: the party's
 
 namespace {
@@ -432,7 +433,11 @@ Steer plan_step(int st, int slot) {
     s.by_auto = true;
     if (!g_plan.cancel) {
         if (++g_plan.steps > k_auto_steps || !plan_target_ok(g_plan)) g_plan.cancel = true;
-        else if (st != 0) g_plan.cancel = !plan_entry_ok(slot, g_plan);
+        else if (st != 0) {
+            // one given back to the list, or stolen from it, can leave another place
+            if (g_plan.window == k_win_item) if (const int at_now = stock_of(g_plan.id).index; at_now >= 0) g_plan.index = at_now;
+            g_plan.cancel = !plan_entry_ok(slot, g_plan);
+        }
     }
     if (!g_plan.cancel && st != 0) { s.goal = G_LIST; s.a = g_plan.index; s.state = st; return s; }
     if (!g_plan.cancel) {
@@ -456,6 +461,7 @@ Steer plan_step(int st, int slot) {
             o.plan = g_plan; o.until = now_ms() + k_sent_ms; o.mp = actor(slot).currentMP;
             for (int i = 0; i < 3; i++) o.hp[i] = actor(i).currentHP;
             if (!several) o.plan.members &= 1u << to;
+            if (o.plan.window == k_win_item) o.plan.members = 0;   // counted from the line of actions (ally())
             g_guarded[slot] = g_plan.kind == Plan::SUPPORT;
             return s;
         }
@@ -500,6 +506,8 @@ void auto_tick(bool battle) {
         if (g_auto_turn != slot) { g_auto_turn = slot; g_auto_tries = g_auto_waited = 0; }
     }
     if (player_busy()) { g_auto_timer = k_auto_delay; g_auto_tries = 0; return; }
+    // already down, with the blow still to be seen: the game is about to close their window
+    if (in_party(slot) && actor(slot).currentHP <= 0) return;
     if (--g_auto_timer > 0) return;
     g_auto_timer = k_auto_delay;
     Steer s;
