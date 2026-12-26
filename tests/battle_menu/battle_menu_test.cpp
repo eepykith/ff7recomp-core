@@ -185,9 +185,11 @@ static bool ended_in_attack(const Game &m) { return m.turns == 1 && m.cmd == 1 &
 static bool attacked(const Game &m) { return m.turns >= 1 && m.cmd == 1 && m.target >= 4 && m.list == 0; }
 static bool picked(int slot, Pick::What what, int id, int to) {
     const Pick &p = g_picks[slot];
-    return now_ms() - p.at < k_pick_ms && p.what == what && p.id == id && p.to == to;
+    return p.waits && p.what == what && p.id == id && p.to == to;
 }
-static bool no_pick(int slot) { return now_ms() - g_picks[slot].at >= k_pick_ms; }
+static bool no_pick(int slot) { return !g_picks[slot].waits; }
+// an action waiting to be carried out, as the game keeps it; priority 0xFF takes it out
+static void waiting(uint32_t at, int priority, int who) { wr<uint8_t>(at, (uint8_t)priority); wr<uint8_t>(at + 2, (uint8_t)who); }
 static void run(Game &m, int frames) { while (frames--) { ff7_bm_tick(); m.frame(); } }
 static void until(Game &m, int state) { for (int i = 0; i < 1000 && st() != state; i++) run(m, 1); check(st() == state, "(the window opened)"); }
 static void pause_over() { g_player_ms = now_ms() - k_auto_wait_ms - 1; }
@@ -563,8 +565,30 @@ int main() {
         auto_reset(); Game m = party(STANCE_ATTACK); run(m, 60);
         check(m.turns == 1 && picked(0, Pick::COMMAND, 1, m.target), "it tells what it chose: Attack, on whom");
         check(ff7_bm_json().find(",\"pick\":[{\"who\":0,\"to\":4,\"n\":\"\"}]}") != std::string::npos, "in the snapshot, with the menu closed");
-        g_picks[0].at -= k_pick_ms;
-        check(ff7_bm_json().find("pick") == std::string::npos, "for two seconds");
+        const auto later = [&] { g_picks[0].at -= k_pick_ms; run(m, 2); };
+        later();
+        check(ff7_bm_json().find("pick") == std::string::npos, "an action that started at once: for two seconds");
+        const auto chosen = [&] { auto_reset(); m = party(STANCE_ATTACK); run(m, 60); };
+        chosen(); wr<uint32_t>(k_ring_out, 15); wr<uint32_t>(k_ring_in, 1); waiting(k_ring, 6, 0); later();
+        check(picked(0, Pick::COMMAND, 1, m.target), "one on its way to the game's queue is still told");
+        wr<uint32_t>(k_ring_out, 1); waiting(k_queue + 8 * 63, 6, 0); later(); later();
+        check(picked(0, Pick::COMMAND, 1, m.target), "and all the time it waits there");
+        waiting(k_queue + 8 * 63, 0xFF, 0); waiting(k_parked, 6, 0); run(m, 2);
+        check(picked(0, Pick::COMMAND, 1, m.target), "and while its member can't move");
+        waiting(k_parked, 0xFF, 0); run(m, 2);
+        check(no_pick(0), "until it starts");
+        waiting(k_queue, 6, 0); run(m, 2);
+        check(no_pick(0), "a later action of theirs doesn't bring it back");
+        chosen(); waiting(k_queue, 5, 0); later();
+        check(picked(0, Pick::COMMAND, 1, m.target), "a Limit waits the same way");
+        waiting(k_queue, 6, 0xFF); run(m, 2);
+        check(no_pick(0), "one called off is no longer told");
+        chosen(); waiting(k_queue, 3, 0); waiting(k_queue + 8, 6, 1); later();
+        check(no_pick(0), "nor for a counterattack of theirs or another member's action");
+        chosen(); waiting(k_queue, 6, 0); waiting(k_queue + 8, 3, 0); later(); waiting(k_queue + 8, 0xFF, 0); run(m, 2);
+        check(picked(0, Pick::COMMAND, 1, m.target), "a counterattack before it doesn't end it");
+        who[0].currentHP = 0; run(m, 2);
+        check(no_pick(0), "a member who falls does");
         auto_reset(); m = party(STANCE_BALANCED); learn(0, 6, CURE); who[1].currentHP = 100; until(m, 0);
         check(no_pick(0), "not before the game took it");
         run(m, 60);

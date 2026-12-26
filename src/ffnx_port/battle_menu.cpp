@@ -73,6 +73,11 @@ constexpr uint32_t k_rec = 0xDBA498, k_rec_stride = 0x440;
 constexpr uint32_t k_cur = 0xDC20A0, k_cur_stride = 0x700;
 constexpr uint32_t k_items = 0x9AC354;
 constexpr uint32_t k_ready = 0x7C2AD0;   // the ready line, 16 bytes
+// The actions waiting to be carried out, 8 bytes each: priority (0xFF: none), order, actor (0xFF: called
+// off), command, attack, targets. A member's chosen action (0x432AA2; priority 5 a Limit, 6 any other)
+// goes to a ring of 16, from there to the queue of 64 (0x43258A), and leaves it as it starts (0x4358A8),
+// or for the member's own place while they can't move (0x435A05). Counterattacks have other priorities.
+constexpr uint32_t k_queue = 0x9A988C, k_parked = 0x9A9A8C, k_ring = 0x9AE188, k_ring_in = 0x9AE178, k_ring_out = 0x9AE184;
 constexpr uint32_t k_tgt_actor = 0xDC3C9C, k_tgt_mode = 0xDC3C90, k_tgt_mask = 0xDC3C60;
 constexpr uint32_t k_layout = 0x9A8762, k_groups = 0x9A88AA, k_tgt_group = 0xDC3C58;   // where the sides stand
 constexpr uint32_t k_tgt_start = 0xDC3C94, k_tgt_index = 0xDC3C98, k_tgt_flags = 0xDC3C84;
@@ -291,7 +296,7 @@ constexpr long long k_sent_ms = 60000;         // a chosen action has happened b
 constexpr long long k_land_ms = 4000;          // ... and this long after its MP was paid
 constexpr long long k_auto_lent_ms = 10000;    // a list of its own the player took over and left: back to the commands
 int g_auto_turn = -1, g_auto_tries, g_auto_waited;   // whose turn it is, the plans made for it, frames waited for the menu
-constexpr long long k_pick_ms = 2000;          // how long the panels are told what it chose
+constexpr long long k_pick_ms = 2000;          // the panels are told what it chose for this long at least
 int g_auto_lent = -1, g_auto_lent_list;        // the slot whose list or targets the player took over from a plan, and the list
 
 long long now_ms() {
@@ -303,12 +308,13 @@ bool player_busy() { return now_ms() - g_player_ms.load() < k_auto_wait_ms; }
 Plan g_plan;                                   // this turn's, while it is being carried out
 
 // What it chose, for the panels ("pick" in the snapshot): its menus open and close in half a second,
-// too fast to follow. Kept once the game has taken the OK on the target.
+// too fast to follow. Kept once the game has taken the OK on the target, until the action starts.
 struct Pick {
     enum What { COMMAND, ATTACK, LIMIT, ITEM } what = COMMAND;
     int id = 0;                                // the command, the attack (Limits from 0x80) or the item
     int to = 0;                                // the actor, or -1 the party, -2 the enemies, -3 everyone, -4 not known
     long long at = -1000000;
+    bool waits = false;                        // still told
 } g_picks[3], g_pick_next;                     // each member's last one; the one being aimed
 int g_pick_slot = -1, g_pick_window;           // ... whose that is, and the window its last OK goes to
 int g_auto_command, g_auto_limit_id;           // the command chosen without a plan, and the Limit the hand is on in its list (-1: no list)
@@ -353,9 +359,25 @@ void pick_settle(int st, int slot) {
     if (closed && (g_pick_window == 0 ? pressed : !player_busy()) &&
         !(actor(g_pick_slot).statusMask & (S_HELPLESS | S_BERSERK)) && actor(g_pick_slot).currentHP > 0) {
         g_pick_next.at = now_ms();
+        g_pick_next.waits = true;
         g_picks[g_pick_slot] = g_pick_next;
     }
     g_pick_slot = -1;
+}
+// This member's chosen action has not started yet.
+bool action_waits(int slot) {
+    const auto theirs = [slot](uint32_t e) { return (rd<uint8_t>(e) == 5 || rd<uint8_t>(e) == 6) && rd<uint8_t>(e + 2) == slot; };
+    for (uint32_t i = rd<uint32_t>(k_ring_out) & 15, end = rd<uint32_t>(k_ring_in) & 15; i != end; i = (i + 1) & 15)
+        if (theirs(k_ring + 8 * i)) return true;
+    for (uint32_t i = 0; i < 64; i++) if (theirs(k_queue + 8 * i)) return true;
+    return theirs(k_parked + 8 * (uint32_t)slot);
+}
+// Told until the action starts or is called off; one that starts at once, long enough to be read.
+void pick_update() {
+    for (int i = 0; i < 3; i++) {
+        Pick &p = g_picks[i];
+        if (p.waits && (actor(i).currentHP <= 0 || (now_ms() - p.at >= k_pick_ms && !action_waits(i)))) p.waits = false;
+    }
 }
 // The player touched something while a plan's spell or item was being chosen: what they choose now is
 // theirs (it may be another spell, or another target), until the commands are open again.
@@ -422,6 +444,7 @@ void auto_tick(bool battle) {
     sent_update();
     const int st = rd<int16_t>(k_state), slot = rd<uint8_t>(k_slot);
     pick_settle(st, slot);
+    pick_update();
     if (st == 0x18 && slot < 3) {              // the player may move the hand and leave the rest to it
         const Cursor c = cursor(slot, 0x118);
         const uint32_t i = c.top + c.row;
@@ -561,13 +584,12 @@ std::string ff7_bm_json() {
     snprintf(b, sizeof b, ",\"lim\":[%u,%u,%u],\"ready\":%u", rd<uint8_t>(k_rec + 0x1B), rd<uint8_t>(k_rec + k_rec_stride + 0x1B),
              rd<uint8_t>(k_rec + 2 * k_rec_stride + 0x1B), rd<uint16_t>(0x9A889E) & 7u);
     j += b;
-    // what auto battle chose in the last seconds, a member each: "to" an actor, -1 the party, -2 the
+    // what auto battle chose and hasn't started yet, a member each: "to" an actor, -1 the party, -2 the
     // enemies, -3 everyone, -4 not known (reels)
-    const long long now = now_ms();
     bool some = false;
     for (int i = 0; i < 3; i++) {
         const Pick &p = g_picks[i];
-        if (now - p.at >= k_pick_ms) continue;
+        if (!p.waits) continue;
         snprintf(b, sizeof b, "%s{\"who\":%d,\"to\":%d,\"n\":", some ? "," : ",\"pick\":[", i, p.to);
         j += b;
         esc_append(j, p.what == Pick::COMMAND ? ktext(8, p.id) : p.what == Pick::ITEM ? item_name(p.id)
