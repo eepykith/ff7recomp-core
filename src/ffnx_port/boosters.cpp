@@ -30,6 +30,11 @@ extern "C" {
 
 extern "C" {
 int ff7_booster_battle = 0;     // battle enhancement on
+extern int ff7_booster_auto;     // battle_menu.cpp: the party fights by itself ...
+extern int ff7_booster_stance;   // ... and how: 0 attack only, 1 aggressive, 2 balanced, 3 defensive, 4 auto
+extern int ff7_booster_items;    // ... when it uses items: 0 never, 1 against bosses and mini-bosses, 2 in any fight
+extern int ff7_booster_items_keep;   // ... and how many of each it leaves
+extern int ff7_booster_stance_of[9];   // ... a character's own, -1 the party's
 int ff7r_always_run = 0;        // field: moving runs, holding run walks (boosters.txt alwaysrun=on, GitHub #72;
                                 // read by FFNx ff7/field/model.cpp, tools/ffnx_edit_android.py)
 void ff7_platform_pad_autofire(int on);   // src/android: confirm held repeats (GitHub #33)
@@ -186,6 +191,18 @@ void read_defaults() {
             gamehacks.companionSetBattles(std::strcmp(val, "off") != 0);
         } else if (!std::strcmp(key, "battle")) {
             ff7_booster_battle = !std::strcmp(val, "on");
+        } else if (!std::strcmp(key, "stance")) {
+            const int n = std::atoi(val);
+            if (n >= 0 && n <= 4) ff7_booster_stance = n;   // auto battle's (auto_stance.h); auto battle itself starts off
+        } else if (!std::strncmp(key, "stance", 6) && key[6] >= '0' && key[6] <= '8' && !key[7]) {
+            const int n = std::atoi(val);
+            if (n >= 0 && n <= 4) ff7_booster_stance_of[key[6] - '0'] = n;   // stance3=2: Aerith's own
+        } else if (!std::strcmp(key, "items")) {
+            const int n = std::atoi(val);
+            if (n >= 0 && n <= 2) ff7_booster_items = n;   // Settings > Game boosters > Auto battle > Item Use
+        } else if (!std::strcmp(key, "itemskeep")) {
+            const int n = std::atoi(val);
+            if (n >= 0 && n <= 99) ff7_booster_items_keep = n;   // ... > Always keep
         } else if (!std::strcmp(key, "frameskip")) {
             g_frameskip = std::strcmp(val, "off") != 0;
         } else if (!std::strcmp(key, "catchup")) {
@@ -244,8 +261,6 @@ void ff7_boosters_toggle_battle() {
     show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Battle enhancement: %s", ff7_booster_battle ? "ON" : "OFF");
 }
 
-extern "C" int ff7_booster_auto;   // battle_menu.cpp: the party attacks by itself
-
 extern "C" void ff7_boosters_command(int cmd) {
     switch (cmd) {
     case 1: {   // speed, by Settings > Game boosters > Speed button (g_speed_steps)
@@ -272,7 +287,23 @@ extern "C" void ff7_boosters_command(int cmd) {
         ff7_booster_auto = !ff7_booster_auto;
         show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Auto battle: %s", ff7_booster_auto ? "ON" : "OFF");
         break;
-    default: break;
+    case 10: case 11: case 12: case 13: case 14: {   // auto battle's stance
+        static const char *const names[5] = { "Attack only", "Aggressive", "Balanced", "Defensive", "Auto" };
+        ff7_booster_stance = cmd - 10;
+        show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Auto battle stance: %s", names[ff7_booster_stance]);
+        break;
+    }
+    case 20: case 21: case 22:   // when auto battle uses items
+        ff7_booster_items = cmd - 20;
+        break;
+    default:
+        if (cmd >= 200 && cmd <= 299) ff7_booster_items_keep = cmd - 200;   // how many of each item it leaves
+        // a character's own stance: 100 + 8 * who + stance, 7 back to the party's
+        if (cmd >= 100 && cmd < 172 && (((cmd - 100) & 7) <= 4 || ((cmd - 100) & 7) == 7)) {
+            const int n = (cmd - 100) & 7;
+            ff7_booster_stance_of[(cmd - 100) >> 3] = n == 7 ? -1 : n;
+        }
+        break;
     }
 }
 

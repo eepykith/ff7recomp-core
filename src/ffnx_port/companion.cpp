@@ -11,9 +11,9 @@ extern "C" {
 // mode calls into the game, which only that thread may do. The UI thread copies the last one.
 // Commands go the other way through a mailbox the game thread drains in the same call
 // (FFNx's toggles draw popups; save states run there).
-#include <atomic>
 #include <chrono>
 #include <mutex>
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -36,7 +36,8 @@ extern "C" void ff7_bm_tick();
 
 namespace {
 
-std::atomic<int> g_command{0};
+std::mutex g_command_lock;
+std::vector<int> g_commands;                   // the panel's, in order, until the next frame
 std::mutex g_snap_lock;
 std::string g_snap = "{\"ready\":0}";
 
@@ -446,7 +447,10 @@ std::string ff7_companion_materia_name(unsigned id) { return ktext(k_txt_materia
 extern "C" void ff7_areamap_tick();
 std::string ff7_areamap_live();
 
-extern "C" void ff7_companion_command(int cmd) { g_command = cmd; }
+extern "C" void ff7_companion_command(int cmd) {
+    std::lock_guard<std::mutex> lk(g_command_lock);
+    g_commands.push_back(cmd);
+}
 // Settings > Display > Screen filter while the game runs (FFNx's screen_filter, cfg.cpp: read
 // from FFNx.toml at boot, used by the post shaders each frame): 0 off, 1 CRT, 2 scanlines, 3 LCD
 extern int screen_filter;
@@ -465,6 +469,10 @@ extern "C" int ff7_booster_slow();
 extern "C" int ff7_booster_no_encounters();
 extern "C" int ff7_booster_battle;
 extern "C" int ff7_booster_auto;
+extern "C" int ff7_booster_stance;
+extern "C" int ff7_booster_items;
+extern "C" int ff7_booster_stance_of[9];
+extern "C" int ff7_bm_stance_now(int slot);   // battle_menu.cpp
 
 // The 2x button: 2x on, or back to normal speed. FFNx's own toggle switches the speed hack on
 // at its current speed, which is 1x unless the launcher's 2x option set a minimum.
@@ -492,6 +500,12 @@ bool g_hold_number[60];       // display_battle_damage in that effect60 slot las
 int game_shown_hp(int i, int cur, int max) {
     const int v = ff7_whole_shown_hp(*(const uint16_t *)G2H((k_shown_hp + k_shown_stride * i)), cur, max);
     return v <= max ? v : cur;   // a record not set up for this battle: the real HP
+}
+
+// A party member's MP the same way: the record's next field, set with the HP as the number comes up (0x437299).
+int shown_mp(int i, int cur, int max) {
+    const int v = *(const uint16_t *)G2H((k_shown_hp + 2 + k_shown_stride * i));
+    return v <= max ? v : cur;
 }
 
 // once per frame on the game thread
@@ -567,9 +581,9 @@ std::string build_snapshot() {
     j.reserve(2048);
     char b[512];
     snprintf(b, sizeof b, "{\"ready\":1,\"mode\":\"%s\",\"loc\":\"%s\",\"gil\":%u,\"time\":%u,\"speed2x\":%d,"
-             "\"speed\":%d,\"speedx\":\"%g\",\"gm\":%d,\"slow\":%d,\"noenc\":%d,\"bplus\":%d,\"auto\":%d,\"cine\":%d,\"party\":[",
+             "\"speed\":%d,\"speedx\":\"%g\",\"gm\":%d,\"slow\":%d,\"noenc\":%d,\"bplus\":%d,\"auto\":%d,\"stance\":%d,\"items\":%d,\"cine\":%d,\"party\":[",
              mode_name(mode), loc, sm->gil, seconds, gamehacks.getCurrentSpeedhack() > 1.0 ? 1 : 0,
-             ff7_booster_speed(), ff7_booster_speed_x(), gm_now, ff7_booster_slow(), ff7_booster_no_encounters(), ff7_booster_battle, ff7_booster_auto, cinematic(mode) ? 1 : 0);
+             ff7_booster_speed(), ff7_booster_speed_x(), gm_now, ff7_booster_slow(), ff7_booster_no_encounters(), ff7_booster_battle, ff7_booster_auto, ff7_booster_stance, ff7_booster_items, cinematic(mode) ? 1 : 0);
     j += b;
     {
         char at[96];
@@ -609,7 +623,7 @@ std::string build_snapshot() {
         bool queued = false;
         if (battle) {
             const battle_actor_vars &a = ff7_externals.battle_context->actor_vars[slot];
-            if (a.maxHP > 0) { hp = (unsigned)shown_hp(slot, a.currentHP, a.maxHP); mhp = (unsigned)a.maxHP; mp = a.currentMP; mmp = a.maxMP; }
+            if (a.maxHP > 0) { hp = (unsigned)shown_hp(slot, a.currentHP, a.maxHP); mhp = (unsigned)a.maxHP; mp = (unsigned)shown_mp(slot, a.currentMP, a.maxMP); mmp = a.maxMP; }
             atb = *(const uint16_t *)G2H((k_atb + k_atb_stride * slot));
             // Queued: ATB full, but out of the ready line (0x7C2AD0, battle_menu.cpp), so a
             // command is chosen and waits its turn; the bar stays full until the action plays.
@@ -624,8 +638,12 @@ std::string build_snapshot() {
                  first ? "" : ",", ff7_name(c.name, sizeof c.name).c_str(), id, (int)(unsigned char)c.level,
                  hp, mhp, mp, mmp, (unsigned)c.current_limit_bar, (int)c.current_limit_level, atb);
         j += b;
+        snprintf(b, sizeof b, ",\"own\":%d", ff7_booster_stance_of[id]);   // their own stance, -1 the party's
+        j += b;
         if (queued) j += ",\"queued\":1";
         if (battle) {
+            const int now = ff7_bm_stance_now(slot);   // what Auto has them in
+            if (now >= 0) { snprintf(b, sizeof b, ",\"now\":%d", now); j += b; }
             const uint16_t *g = (const uint16_t *)G2H((k_barrier + k_barrier_stride * slot));
             if (g[0] || g[1]) {
                 snprintf(b, sizeof b, ",\"bar\":%u,\"mbar\":%u", (unsigned)g[0], (unsigned)g[1]);
@@ -728,7 +746,8 @@ std::string build_snapshot() {
 }  // namespace
 
 // Commands: 1 speed 1x/2x/3x, 2 save state (current slot), 3 load it, 4 random battles on/off,
-// 5 battle enhancement on/off, 6 slow motion off/0.5x/0.25x, 7 auto battle on/off (boosters.cpp).
+// 5 battle enhancement on/off, 6 slow motion off/0.5x/0.25x, 7 auto battle on/off,
+// 10-14 its stance: attack only, aggressive, balanced, defensive, auto; 20-22 its items: never, bosses, any fight; 100-171 a character's own stance, 200-299 how many of each item it leaves (boosters.cpp).
 extern "C" void ff7_platform_pad_frame(void) __attribute__((weak));   // FF7_IOS_PAD_FRAME
 extern "C" void ff7_companion_frame() {
     if (ff7_platform_pad_frame) ff7_platform_pad_frame();
@@ -740,12 +759,16 @@ extern "C" void ff7_companion_frame() {
     }
     ff7_boosters_frame();
     ff7_achievements_frame();
-    int cmd = g_command.exchange(0);
-    switch (cmd) {
-    case 1: case 4: case 5: case 6: case 7: ff7_boosters_command(cmd); break;
+    std::vector<int> commands;
+    {
+        std::lock_guard<std::mutex> lk(g_command_lock);
+        commands.swap(g_commands);
+    }
+    for (const int cmd : commands) switch (cmd) {
+    case 1: case 4: case 5: case 6: case 7: case 10: case 11: case 12: case 13: case 14: case 20: case 21: case 22: ff7_boosters_command(cmd); break;
     case 2: ff7_savestate_request(0, "current"); break;
     case 3: ff7_savestate_request(1, "current"); break;
-    default: break;
+    default: if ((cmd >= 100 && cmd < 172) || (cmd >= 200 && cmd <= 299)) ff7_boosters_command(cmd); break;
     }
     // a fresh snapshot ten times a second is plenty for the panels; twenty in battle, so the
     // touch battle menu follows the game's cursor closely
