@@ -196,13 +196,16 @@ const ff7_savestate_hook g_facial_hook = { "ffnx-facial", nullptr, facial_save, 
 // Channel 1 is where FFNx plays battle music (external_music_resume), with the area's track
 // paused aside, to go on after the battle. The tracks' names say which file a music pack chose
 // (bat_<battle>, field_<name>): FFNx picks by the running game's mode, which is another one
-// during a load. Fields are appended: states from before have only the first three, or five.
+// during a load. A game paused by the player holds its music: those channels are not playing, but
+// have their track's number and name, and their bit in `held`. Fields are appended: states from
+// before have only the first three, or five.
 struct SceneState {
     uint32_t music_id; uint32_t music_playing; int32_t mode;
     uint32_t music1_id; uint32_t music1_playing;
     uint32_t paused_id; uint32_t paused;
     char name[2][64]; char paused_name[64];
     uint32_t fade_color, fade_field;   // the field's black overlay (field.cpp)
+    uint32_t held;                     // bit c: channel c's track is held, until the player goes on
 };
 SceneState g_scene_loaded;
 bool g_scene_have, g_scene_have_ch1, g_scene_have_names;
@@ -242,11 +245,34 @@ void music_wait(const SceneState &s) {
     ffnx_info("savestate: music %u (%s) waits for the battle's end\n", s.paused_id, s.paused_name);
 }
 
+// The track the state's paused game holds on this channel: there and paused, so it is heard again
+// when the player goes on.
+void music_hold(int channel, uint32_t id, const char *name, bool battle) {
+    const bool there = nxAudioEngine.ff7rMusicHeld(channel) && nxAudioEngine.ff7rMusicId(channel) == id
+        && nxAudioEngine.ff7rMusicName(channel) == name;
+    if (there) return;
+    if (!music_is(channel, id, name) && !music_start(channel, id, name, 0.001)) {
+        next_music_channel = channel == 1;
+        next_music_is_battle = battle;
+        ff7_play_midi(id);
+        next_music_is_battle = false;
+        next_music_channel = 0;
+    }
+    nxAudioEngine.pauseMusic(channel, 0.0);
+    ffnx_info("savestate: music ch%d %u (%s) held, the game is paused\n", channel, id, name);
+}
+
 int scene_save(void *, ff7_ss_writer put, void *buf) {
     SceneState s{ nxAudioEngine.currentMusicId(0), nxAudioEngine.isMusicPlaying(0) ? 1u : 0u, ff7_ss_driver_mode(),
                   nxAudioEngine.currentMusicId(1), nxAudioEngine.isMusicPlaying(1) ? 1u : 0u };
     for (int c = 0; c < 2; c++)
         if (nxAudioEngine.isMusicPlaying(c)) std::snprintf(s.name[c], sizeof s.name[c], "%s", nxAudioEngine.ff7rMusicName(c).c_str());
+    for (int c = 0; c < 2; c++) {
+        if (!nxAudioEngine.ff7rMusicHeld(c)) continue;
+        s.held |= 1u << c;
+        (c ? s.music1_id : s.music_id) = nxAudioEngine.ff7rMusicId(c);
+        std::snprintf(s.name[c], sizeof s.name[c], "%s", nxAudioEngine.ff7rMusicName(c).c_str());
+    }
     std::string paused;
     if (nxAudioEngine.ff7rPausedMusic(&s.paused_id, &paused)) {
         s.paused = 1;
@@ -274,8 +300,14 @@ void scene_after_load(void *) {
                 : nxAudioEngine.isMusicPlaying(channel) && nxAudioEngine.currentMusicId(channel) == id;
         };
         if (g_scene_have_names && s.paused) music_wait(s);
+        // a track the running game holds and the state doesn't: not to be heard when the state is unpaused
+        for (int c = 0; c < 2; c++)
+            if (g_scene_have_ch1 && !(s.held >> c & 1) && !(c ? s.music1_playing : s.music_playing)
+                && nxAudioEngine.ff7rMusicHeld(c)) nxAudioEngine.stopMusic(c, 0.0);
         const uint32_t was = nxAudioEngine.currentMusicId(0);
-        if (s.music_playing && !plays(0, s.music_id)) {
+        if (s.held & 1) {
+            music_hold(0, s.music_id, s.name[0], false);
+        } else if (s.music_playing && !plays(0, s.music_id)) {
             if (!music_start(0, s.music_id, s.name[0])) ff7_play_midi(s.music_id);
             ffnx_info("savestate: music %u -> %u\n", was, s.music_id);
         } else if (!s.music_playing && nxAudioEngine.isMusicPlaying(0)) {
@@ -284,7 +316,9 @@ void scene_after_load(void *) {
         }
         if (g_scene_have_ch1) {
             const uint32_t was1 = nxAudioEngine.currentMusicId(1);
-            if (s.music1_playing && !plays(1, s.music1_id)) {
+            if (s.held & 2) {
+                music_hold(1, s.music1_id, s.name[1], mode == MODE_BATTLE);
+            } else if (s.music1_playing && !plays(1, s.music1_id)) {
                 if (!music_start(1, s.music1_id, s.name[1])) {
                     // as the game starts it: on channel 1, and in a battle as battle music
                     next_music_channel = 1;
