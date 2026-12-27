@@ -130,6 +130,7 @@ enum { CURE = 0, CURE2 = 1, REGEN = 3, LIFE = 7, LIFE2 = 8, BARRIER = 15, MBARRI
        WHITE_WIND = 0x4B - 0x48, BIG_GUARD = 0x4C - 0x48, MATRA_MAGIC = 0x52 - 0x48, ROULETTE = 0x5D - 0x48 };
 static void attack(int i, int cost, int flags, int formula, int power, int restores, int chance, uint32_t status, int elements, int special) {
     const uint32_t a = k_attacks + 0x1C * i;
+    wr<uint8_t>(a, 100);                       // hit rate
     wr<uint16_t>(a + 4, (uint16_t)cost); wr<uint8_t>(a + 0xC, (uint8_t)flags); wr<uint8_t>(a + 0xE, (uint8_t)formula);
     wr<uint8_t>(a + 0xF, (uint8_t)power); wr<uint8_t>(a + 0x10, (uint8_t)restores); wr<uint8_t>(a + 0x11, (uint8_t)chance);
     wr<uint32_t>(a + 0x14, status); wr<uint16_t>(a + 0x18, (uint16_t)elements); wr<uint16_t>(a + 0x1A, (uint16_t)special);
@@ -927,6 +928,93 @@ int main() {
         m = fight(STANCE_AGGRESSIVE); stats(0, 37, 50); learn(0, 6, FIRE); learn(0, 6, FIRE3); who[4].currentHP = who[5].currentHP = 100; run(m, 200);
         check(cast(m, 6, FIRE, 4, false), "a caster casts, a cheap one");
     }
+    {   // Aggressive: what does the most, Attack (114 a hit with 40, 1069 with 160) or a spell (225 for Fire)
+        const auto on = [&](int strength, int hp, int stance = STANCE_AGGRESSIVE) { Game m = fight(stance); arms(0, strength); learn(0, 6, FIRE); who[4].currentHP = who[5].currentHP = hp; return m; };
+        Game m = on(160, 9000); const int hit = weapon_damage(0, 4).hp; check(hit > 250 && hit < 1800, "(a strong arm)"); run(m, 200);
+        check(attacked(m), "aggressive: Attack, when it does more than the spell");
+        m = on(40, 9000); run(m, 200); check(cast(m, 6, FIRE, 4, false), "the spell, when that does more");
+        m = on(160, 9000); learn(0, 6, FIRE3); run(m, 200); check(cast(m, 6, FIRE3, 4, false), "the stronger of two, when only that one does");
+        // a weakness, and every enemy with All, count
+        const auto between = [&] { int a = 40; while (a < 250) { arms(0, a); if (weapon_damage(0, 4).hp > 260) break; a++; } return a; };
+        m = on(40, 9000); const int arm = between();
+        m = on(arm, 9000); run(m, 200); check(attacked(m), "(Fire alone does less)");
+        m = on(arm, 9000); takes(1, 0, 2); run(m, 200); check(cast(m, 6, FIRE, 5, false), "but more on one that is weak to it");
+        m = on(arm - 5, 9000); learn(0, 6, FIRE, 1); const int both = 2 * magic_damage(0, FIRE, 4, true, false).hp; const bool more = both > weapon_damage(0, 4).hp / 0.9; run(m, 200);
+        check(more && cast(m, 6, FIRE, 0, true), "or on all of them together");
+        m = on(arm, 9000); who[0].statusMask = S_DARKNESS; arms(0, arm, 80); run(m, 200); check(cast(m, 6, FIRE, 4, false), "an Attack that misses half the time is worth half");
+        m = on(arm, 9000); who[0].statusMask = S_FURY; run(m, 200); check(attacked(m), "Fury's misses are the spell's as well");
+        // a cheaper spell isn't taken for the stronger one when only that beats the Attack
+        m = on(arm, 9000); attack(28, 22, 0x0F, 0x22, 10, 0xFF, 0xFF, ~0u, 1, 0xFDFF); attack(29, 52, 0x0F, 0x22, 12, 0xFF, 0xFF, ~0u, 1, 0xFDFF); learn(0, 6, 28); learn(0, 6, 29); run(m, 200);
+        check(cast(m, 6, 29, 4, false), "not a cheaper spell that an Attack does as much as");
+        m = on(arm, 9000); stats(0, 37, 50); run(m, 200); check(cast(m, 6, FIRE, 4, false), "a caster still casts");
+        m = on(160, 9000); ethers(7, 3, 9); who[0].currentMP = 9; run(m, 200); check(attacked(m), "no Ether for a spell that wouldn't be cast");
+        m = on(40, 9000); ethers(7, 3, 9); who[0].currentMP = 9; run(m, 200); check(m.list == 5, "but for one that would");
+        // Flash fells half of the time
+        m = on(40, 9000); wr<uint8_t>(k_rec + 0x4C, 0x1A); check(first_command_does(0, false) > 8000, "Flash counts as Death on all, at half the hit rate");
+        for (int e = 4; e < 6; e++) wr<uint32_t>(k_actor2 + k_actor2_stride * e + 0x34, 1); check(first_command_does(0, false) == 0, "and as nothing on those immune");
+        for (int e = 4; e < 6; e++) wr<uint32_t>(k_actor2 + k_actor2_stride * e + 0x34, 0);
+    }
+    {   // Balanced and Defensive, when the fight is as good as won
+        Game m = fight(STANCE_DEFENSIVE); learn(0, 6, WALL); who[4].currentHP = who[5].currentHP = 9000; run(m, 200); check(m.list == 6 && m.entry == WALL, "barriers in a fight that goes on");
+        m = fight(STANCE_DEFENSIVE); learn(0, 6, WALL); who[4].currentHP = who[5].currentHP = 90; run(m, 200); check(attacked(m), "none when a round fells them all");
+        for (int stance : { STANCE_BALANCED, STANCE_DEFENSIVE }) {
+            const auto last = [&](uint32_t status) { Game n = fight(stance); learn(0, 6, POISONA); learn(0, 6, ESUNA); who[1].statusMask = status; who[4].currentHP = 90; who[5].currentHP = 0; wr<uint16_t>(k_selectable, 0x0017); return n; };
+            m = last(S_POISON); run(m, 200); check(attacked(m), "no Poisona when one Attack ends the fight");
+            m = last(S_CONFUSED); run(m, 200); check(attacked(m), "nor Esuna");
+            m = last(S_PETRIFY); run(m, 200); check(cast(m, 6, ESUNA, 1, false), "but for one turned to stone");
+            m = last(S_POISON); who[4].currentHP = 900; run(m, 200); check(cast(m, 6, POISONA, 1, false), "Poisona when it doesn't");
+        }
+    }
+    {   // ... and what the review of these found
+        Game m = fight(STANCE_AGGRESSIVE); arms(0, 160); learn(0, 6, FIRE); who[4].currentHP = 50; who[5].currentHP = 9000; run(m, 200);
+        check(attacked(m), "no weak spell on the strong enemy because the other is nearly down");
+        m = fight(STANCE_AGGRESSIVE, 0x18); { int a = 40; do arms(0, a++); while (weapon_damage(0, 4, true).hp < 150); } learn(0, 6, FIRE); who[4].currentHP = who[5].currentHP = 9000;
+        const int each = weapon_damage(0, 4, true).hp; const bool more = each * 2 > 225 && each < 200; run(m, 200); check(more && m.cmd == 0x18 && !m.list, "Slash-All, when both together are more than the spell");
+        m = fight(STANCE_AGGRESSIVE, 0x18); { int a = 40; do arms(0, a++); while (weapon_damage(0, 4, true).hp < 150); } learn(0, 6, FIRE); who[4].currentHP = who[5].currentHP = 9000;
+        wr<uint8_t>(k_layout, 4); wr<uint16_t>(k_groups, 0x10); wr<uint16_t>(k_groups + 2, 0x20); wr<uint16_t>(k_groups + 4, 7); run(m, 200);
+        check(m.list == 6 && m.entry == FIRE, "but not in a pincer attack, where it gets to one");
+        wr<uint8_t>(k_layout, 0);
+        m = fight(STANCE_AGGRESSIVE); arms(0, 160); learn(0, 6, FIRE); who[4].currentHP = who[5].currentHP = 9000; wr<uint8_t>(k_weapons + 2, 0xA8); run(m, 200);
+        check(attacked(m), "a last weapon counts as any other, not as the least it can do");
+        // barriers: by what the party will do, not by spells nobody casts
+        m = fight(STANCE_DEFENSIVE); for (int i = 0; i < 3; i++) learn(i, 6, FIRE3); learn(0, 6, WALL); who[4].currentHP = 3000; who[5].currentHP = 0; wr<uint16_t>(k_selectable, 0x0017); run(m, 200);
+        check(m.list == 6 && m.entry == WALL, "barriers, when only spells they don't cast would end it");
+        m = fight(STANCE_DEFENSIVE); for (int i = 0; i < 3; i++) arms(i, 160); learn(0, 6, WALL); who[4].currentHP = 90; who[5].currentHP = 1200; wr<uint16_t>(at(5, 0x20), 460); run(m, 200);
+        check(m.list == 6 && m.entry == WALL, "and when one of them is armoured");
+        m = fight(STANCE_DEFENSIVE, 0x18); arms(0, 200); learn(0, 6, WALL); for (int e = 4; e < 10; e++) { g_ctx.actor_vars[e] = { 0, 0, 10, 10, 0, 0, 300, 300 }; } wr<uint16_t>(k_selectable, 0x03F7); run(m, 200);
+        check(m.cmd == 0x18 && !m.list, "none when one Slash-All fells all six");
+        for (int stance : { STANCE_BALANCED, STANCE_DEFENSIVE, STANCE_AUTO }) {
+            const auto last = [&](uint32_t status, int first = 1) { Game n = fight(stance, first); learn(0, 6, POISONA); learn(0, 6, ESUNA); who[1].statusMask = status; who[4].currentHP = 90; who[5].currentHP = 0; wr<uint16_t>(k_selectable, 0x0017); return n; };
+            m = last(S_CONFUSED | S_POISON); run(m, 200); check(attacked(m), "two light statuses aren't stone");
+            m = last(S_SLOWNUMB); who[2].currentHP = 0; run(m, 200); check(attacked(m), "nearly alone, but the Attack ends it");
+            m = last(S_POISON, 0x14); run(m, 200); check(m.cmd == 0x14, "a sure Limit ends it as well");
+            m = last(S_CONFUSED); stats(0, 37, 50); learn(0, 6, FIRE); run(m, 200); check(cast(m, 6, FIRE, 4, false), "and so does a caster's spell");
+            m = last(S_PETRIFY); who[2].currentHP = 400; ethers(0, HI_POTION, 9); run(m, 200); check(cast(m, 6, ESUNA, 1, false), "the stone one first, also when a Potion could help another");
+        }
+    }
+    for (int stance : { STANCE_BALANCED, STANCE_DEFENSIVE, STANCE_AUTO }) {   // a turn that ends the fight is the turn that is taken
+        const auto one = [&](int hp, int first = 1) { Game n = fight(stance, first); who[4].currentHP = hp; who[5].currentHP = 0; wr<uint16_t>(k_selectable, 0x0017); return n; };
+        Game m = one(200); weapon(0, CUT); away(4); learn(0, 6, FIRE); who[1].currentHP = 300; ethers(0, HI_POTION, 9); run(m, 300);
+        check(cast(m, 6, FIRE, 4, false) && !m.defended, "out of reach: the spell that ends it, not Defend, though someone is hurt"); away(4, 0);
+        m = one(200); stats(0, 37, 50); learn(0, 6, FIRE); who[1].currentHP = 300; ethers(0, HI_POTION, 9); run(m, 300);
+        check(cast(m, 6, FIRE, 4, false), "a caster: the spell that ends it, not an Attack that doesn't");
+        m = one(245, 0x14); learn(0, 6, FIRE); learn(0, 6, ESUNA); who[1].statusMask = S_CONFUSED; run(m, 300);
+        check(m.cmd == 0x14, "the Limit that ends it isn't saved for a spell that doesn't");
+        m = one(100); stats(0, 37, 50); learn(0, 6, FIRE); learn(0, 6, ESUNA); who[4].statusMask = 1u << 17; takes(0, 0, 4); who[1].statusMask = S_CONFUSED; run(m, 300);
+        check(cast(m, 6, ESUNA, 1, false), "a caster's halved spell doesn't end it: the cure"); takes(0, 0xFF, 0xFF);
+        m = one(1200, 0x14); limit_row(0, 0, 0, 0x03, 0x11, 255); limit_row(0, 1, 1, 0x03, 0x11, 255); arms(0, 100); learn(0, 6, WALL); learn(0, 6, ESUNA); who[1].statusMask = S_CONFUSED; boss(); run(m, 300);
+        check(m.cmd == 0x14, "nor barriers before the Limit that ends it");
+        wr<uint16_t>(0x9A8754, 0); wr<uint32_t>(k_actor2 + k_actor2_stride * 4 + 0x34, 0);
+        m = fight(stance, 0x14); limit_row(0, 0, 0x02, 0x03, 0x11, 64, 0xFF, ~0u, 0x1A); limit_row(0, 1, 0x7F, 0, 0, 0); learn(0, 6, ESUNA); who[1].statusMask = S_CONFUSED; who[4].currentHP = 90; choose(1, 1, 0, 0x10);
+        who[1].statusMask = 0; who[2].statusMask = S_CONFUSED; who[5].currentHP = limit_damage(0, 5, 64, 0, 0xFFFF, false).hp + 10; const double worth = limit_pick(0).worth; const bool beside = worth >= who[5].currentHP; run(m, 300);
+        check(beside && cast(m, 6, ESUNA, 2, false), "Blade Beam's sparks aren't counted on");
+    }
+    {
+        Game m = fight(STANCE_AGGRESSIVE, 0x18); arms(0, 160); learn(0, 6, FIRE); who[4].currentHP = who[5].currentHP = 9000; wr<uint8_t>(k_weapons + 2, 0xA8); run(m, 200);
+        check(m.cmd == 0x18 && !m.list, "a last weapon's Slash-All counts as any other's");
+        m = fight(STANCE_AGGRESSIVE); arms(0, 160); learn(0, 6, FIRE); who[4].currentHP = 300; who[5].currentHP = 9000; wr<uint16_t>(at(4, 0x20), 460); check(weapon_target(0, 0x30, -1) == 4 && weapon_damage(0, 4).hp < 225, "(the armoured one is nearest)"); run(m, 200);
+        check(m.list == 6 && m.entry == FIRE, "an Attack counts by the enemy it goes to, unless that one falls");
+    }
     {   // Quadra Magic, a Limit, an enemy that falls meanwhile
         const auto quadra = [](int i) { wr<uint8_t>(entry_of(0, 6, i) + 4, 3); wr<uint8_t>(entry_of(0, 6, i) + 5, 7); };
         attack(20, 4, 0x0F, 0x22, 20, 0xFF, 0xFF, ~0u, 0, 0xFDFF);
@@ -1095,7 +1183,7 @@ int main() {
             const auto end = [&] { m = fight(stance); ethers(0, HI_POTION, 9); ethers(1, ETHER, 9); who[4].currentHP = 50; who[5].currentHP = 0; who[1].currentHP = 50; };
             end(); learn(0, 6, CURE2); who[0].currentMP = 3; run(m, 200); check(attacked(m), "nor an Ether then");
             end(); learn(0, 6, WALL); run(m, 200); check(attacked(m), "nor a barrier");
-            end(); learn(0, 6, FIRE); stats(0, 37, 50); check(casts_first(0), "(a caster)"); run(m, 200); check(attacked(m), "nor a caster's spell");
+            end(); learn(0, 6, FIRE); stats(0, 37, 50); check(casts_first(0), "(a caster)"); run(m, 200); check(cast(m, 6, FIRE, 4, false), "a caster ends it with a spell");
             // the worst hurt first
             m = fight(stance); ethers(0, POTION, 9); learn(0, 6, CURE2); who[0].currentMP = who[0].maxMP = 300; who[1].maxHP = 2100; who[1].currentHP = 300; who[2].maxHP = 2000; who[2].currentHP = 590; run(m, 200);
             check(cast(m, 6, CURE2, 1, false), "Cure2 for the worst hurt, not a Potion for another");

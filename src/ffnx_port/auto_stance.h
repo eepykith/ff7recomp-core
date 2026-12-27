@@ -2,13 +2,14 @@
 // inside its namespace and carries the choice out through the game's own menu).
 //
 //   Attack only  the first command: Attack, or the Limit when it is ready (which one: auto_limits.h)
-//   Aggressive   Limit, then the strongest attack spell no enemy it is aimed at resists, then Attack
+//   Aggressive   what does the most now: Limit, else the best attack spell no enemy it is aimed at resists, when it takes
+//                clearly more off them than an Attack (weaknesses and all it hits counted), else Attack
 //   Balanced     revive, heal below half HP, cure statuses, then Limit or Attack
 //   Defensive    revive, heal below 70 %, cure statuses, Barrier / MBarrier, Regen, then Limit or Attack; never two
-//                turns of barriers in a row, so it still attacks
+//                turns of barriers in a row, so it still attacks, and none when the fight is as good as over
 //   Auto         one of these four for each turn (auto_roles.h)
 // An attack goes to the enemy nearest to falling that what the party has already chosen doesn't fell
-// (auto_damage.h), and Aggressive attacks when that fells one as well as a spell would.
+// (auto_damage.h). When a member's Attack, Limit or a caster's spell is sure to end the fight, no cure is spent on a status.
 //   A caster (casts_first: Aerith, or whoever is built as one), but not in Attack only: an attack spell
 //                wherever another would Attack, while they can cast any
 //   nobody in reach (a flying enemy, Bottomswell), or nobody a weapon hurts, in all four: an attack spell where the member would
@@ -268,10 +269,12 @@ unsigned first_command(int slot) {
     return id;
 }
 
-#include "auto_damage.h"
-
 bool limit_usable(int slot, int i);            // auto_limits.h
 bool can_get(int e, uint32_t status);
+bool nearly_won(int slot);                     // auto_roles.h
+
+#include "auto_damage.h"
+
 // The member's first command would be a lost turn: it gets to nobody, or does nothing to those it gets to.
 bool first_is_lost(int slot, unsigned id) {
     if (id == 0x14) {
@@ -371,11 +374,7 @@ bool bounces(const Spell &s, uint32_t status) { return !(s.data.special & 0x200)
 
 std::string pct_text(const Ally &a) { return std::to_string(std::max(1LL, (long long)a.hp * 100 / a.max)) + "% HP"; }
 
-// One enemy is left, and an Attack is sure to fell it?
-bool attack_ends_it(int slot) {
-    const unsigned left = enemies_after(slot).standing;
-    return left && !(left & (left - 1)) && first_command(slot) == 1 && weapon_fells(slot) > 0;
-}
+bool turn_ends_it(int slot, int stance = STANCE_BALANCED);   // below, after strike
 
 // The item that revives one of them (pct 0), or the smallest that does for the worst hurt of those under pct % of
 // their HP that one can help.
@@ -407,7 +406,7 @@ Plan item_care(int slot, const Ally (&a)[3], int pct) {
 }
 
 // Revive, else heal those under pct % of their HP: with a spell, or else an item (those under half). dry: only MP is
-// missing, and an Ether can help. last: only an item would heal them, and an Attack ends the fight instead.
+// missing, and an Ether can help. last: only an item would heal them, and their usual turn ends the fight instead.
 Plan plan_care(int slot, int pct, bool *dry, bool *last = nullptr) {
     Ally a[3];
     int fallen = -1;
@@ -497,7 +496,7 @@ Plan plan_care(int slot, int pct, bool *dry, bool *last = nullptr) {
         }
     } else if (p.kind == Plan::NONE && hurt) {
         p = item_care(slot, a, std::min(pct, 50));
-        if (p.kind != Plan::NONE && attack_ends_it(slot)) {
+        if (p.kind != Plan::NONE && turn_ends_it(slot)) {
             if (last) *last = true;
             *dry = false;
             return Plan{};
@@ -567,10 +566,11 @@ bool wants_magic(int slot) {
     each_spell(slot, [&](const Spell &) { any = true; });
     return any;
 }
-// How much these statuses of a member matter: 90 and more, soon out of the battle.
+constexpr double k_stone = 1000, k_grave = 90, k_disabled = 60;     // out of it; soon out; asleep, or worse
+// How much these statuses of a member matter.
 double illness(int i, uint32_t s) {
     double n = 0;
-    if (s & S_PETRIFY) return 100;
+    if (s & S_PETRIFY) return k_stone;
     if (s & S_SLOWNUMB) n += 90;
     if (s & S_CONFUSED) n += 80;
     if (s & S_PARALYSED) n += 75;
@@ -594,7 +594,6 @@ const char *ill_name(uint32_t s) {
     return "";
 }
 
-constexpr double k_grave = 90, k_disabled = 60;     // asleep, or worse
 // The cure that helps the most, for `least` or more of illness(); with no spell for it an item, from `least_item` on,
 // also when the spell is for something light and somebody can't act, or soon won't.
 Plan plan_cure(int slot, double least, bool *dry, double least_item = 15) {
@@ -704,16 +703,17 @@ double enemy_takes(int slot, const Spell &s, int enemy) {
 
 // The spell that takes the most HP off the enemies, an enemy's own HP at most and none off one that what
 // waits already fells; so a nearly fallen one gets a cheap spell. least: how much of its damage an enemy
-// must take for a spell to be worth a turn. worth: that HP.
-Plan plan_offense(int slot, double least = 1, double *worth = nullptr) {
+// must take for a spell to be worth a turn. worth: that HP. over: only one that takes more than this off them.
+Plan plan_offense(int slot, double least = 1, double *worth = nullptr, double over = 0) {
     const Enemies f = enemies_after(slot);
     Best best;
     each_spell(slot, [&](const Spell &s) {
         if (s.kind != Plan::OFFENSE || !can_cast(slot, s)) return;
         const bool quadra = s.window == k_win_magic && has_quadra(slot, s.id);
         const auto off = [&](int e, bool shared) {
-            const int hp = magic_damage(slot, s.attack, e, shared, quadra).hp * (quadra ? 4 : 1);
-            return f.standing >> e & 1u ? std::min(hp, f.left[e]) : 0;
+            const Damage d = magic_damage(slot, s.attack, e, shared, quadra);
+            const int hp = f.standing >> e & 1u ? std::min(d.hp * (quadra ? 4 : 1), f.left[e]) : 0;
+            return hp > 0 ? std::max(1, (int)(hp * d.chance)) : 0;
         };
         unsigned near = 0;                     // those "all" reaches
         for (int i = 4; i < 10 && !near; i++) if (f.up >> i & 1u) near = group_of(i) & f.up;
@@ -731,7 +731,7 @@ Plan plan_offense(int slot, double least = 1, double *worth = nullptr) {
                 total += off(i, near & (near - 1));
                 if (f.standing >> i & 1u) {
                     all += f.left[i];
-                    if (quadra) casts += std::min(magic_damage(slot, s.attack, i, true, true).hp, f.left[i]);
+                    if (quadra) { const Damage d = magic_damage(slot, s.attack, i, true, true); casts += d.chance * std::min(d.hp, f.left[i]); }
                 }
                 n++;
             }
@@ -739,8 +739,8 @@ Plan plan_offense(int slot, double least = 1, double *worth = nullptr) {
             if (hp > most || (hp && hp == most && f.left[i] < f.left[who])) { most = hp; who = i; }
         }
         if (quadra && n && (s.data.target & 0xC) != 4) total = std::min(4 * casts / n, (double)all);   // four casts, each at any one of them (0x5D9D66)
-        if (s.one && who >= 0) best.add(to_plan(s, who, false), most, s.cost);
-        if (s.several && !bad && first >= 0) best.add(to_plan(s, first, true), total, s.cost);
+        if (s.one && who >= 0 && most > over) best.add(to_plan(s, who, false), most, s.cost);
+        if (s.several && !bad && first >= 0 && total > over) best.add(to_plan(s, first, true), total, s.cost);
     });
     // in an ordinary fight a cheaper one is good enough sooner
     Plan p = best.pick(worth, boss_fight() ? 0.9 : 0.75);
@@ -748,10 +748,52 @@ Plan plan_offense(int slot, double least = 1, double *worth = nullptr) {
     return p;
 }
 
+// What the member does when nobody needs help: a ready Limit, an attack spell or (NONE) the first command. ends: one
+// enemy is left, and this is sure to fell it.
+Plan strike(int slot, int stance, unsigned first, bool *ends = nullptr) {
+    const bool lost = first_is_lost(slot, first), ready = first == 0x14 && !lost, caster = lost || casts_first(slot), low = low_mp(slot);
+    const Enemies f = enemies_after(slot);
+    int last = -1, up = 0;
+    if (f.standing && !(f.standing & (f.standing - 1))) for (int e = 4; e < 10; e++) if (f.standing >> e & 1u) last = e;
+    for (int e = 4; e < 10; e++) up += f.up >> e & 1u;
+    const auto fells = [&](double hp) { return last >= 0 && hp >= f.left[last]; };
+    const auto done = [&](Plan p, bool fell) { if (ends) *ends = fell; return p; };
+    double worth = 0;
+    Plan p;
+    if (ready) {
+        // low on MP nothing is cast to save one, unless it would do nothing and this is a caster
+        const LimitPick limit = limit_pick(slot);
+        const bool sure = limit.kind == LimitPick::DAMAGE && !reels(slot) && last >= 0 && fells(limit_does(slot, limit_at(slot, limit.i), last, f.left[last], up));
+        if (low && !(limit.kind == LimitPick::WASTED && caster)) return done(Plan{}, sure);
+        p = plan_offense(slot, 1, &worth);
+        if (p.kind == Plan::NONE && caster) p = plan_offense(slot, 0.5, &worth);
+        const bool spell = p.kind != Plan::NONE;
+        // nor is one kept that ends the fight, for a spell that doesn't
+        if (!limit_waits(slot, limit, spell ? worth : 0) || (sure && !fells(worth))) return done(Plan{}, sure);
+        p.why = "saves Limit";
+        return done(p, fells(worth));
+    }
+    // Auto has weighed what little MP is spent on
+    if (caster || (stance == STANCE_AGGRESSIVE && (!low || stance_of(slot) == STANCE_AUTO))) {
+        p = plan_offense(slot, 1, &worth, caster ? 0 : to_beat(slot));      // no MP for what an Attack does as well
+        if (p.kind == Plan::NONE && caster) p = plan_offense(slot, 0.5, &worth);
+    }
+    if (lost && first != 0x14) p.why = reaches_nobody(slot, weapon_elements(slot)) ? "can't reach" : first == 0x1A ? "immune to Flash" : "immune to Attack";
+    return done(p, p.kind != Plan::NONE ? fells(worth) : last >= 0 && first == 1 && weapon_fells(slot) > 0);
+}
+bool turn_ends_it(int slot, int stance) {
+    const unsigned first = first_command(slot);
+    // one that takes the member out of the player's hands never does (and limit_waits asks for the healer, who may ask this)
+    if (first == 0x14 && !first_is_lost(slot, first) && limit_pick(slot).kind == LimitPick::LOSES) return false;
+    bool ends = false;
+    strike(slot, stance, first, &ends);
+    return ends;
+}
+
 // Ether on oneself. Not when one sure Attack ends the fight, nor when no spell the stance uses would come of it: none known, silenced, or
 // Magic sealed (blocked although a spell could be paid for).
 Plan plan_ether(int slot, int stance, bool caster) {
-    if ((actor(slot).statusMask & (S_SILENCE | S_FROG)) || attack_ends_it(slot)) return Plan{};
+    if ((actor(slot).statusMask & (S_SILENCE | S_FROG)) || turn_ends_it(slot, stance)) return Plan{};
     Best best;                                 // the smallest that fills what is missing
     each_item(slot, [&](int id, int index) {
         const ItemDoes d = item_does((unsigned)id, slot, slot);
@@ -766,8 +808,7 @@ Plan plan_ether(int slot, int stance, bool caster) {
     bool useful = false;
     if (stance == STANCE_AGGRESSIVE || caster) {
         g_after_ether = mp_after(slot, ether);
-        double worth = 0;
-        useful = plan_offense(slot, caster ? 0.5 : 1, &worth).kind != Plan::NONE && (caster || first_command(slot) != 1 || weapon_fells(slot) < worth * 0.9);
+        useful = plan_offense(slot, caster ? 0.5 : 1, nullptr, caster ? 0 : to_beat(slot)).kind != Plan::NONE;
         g_after_ether = 0;
     }
     const int most = mp_after(slot, ether, true);
@@ -792,49 +833,32 @@ Plan plan_turn(int slot, int stance, unsigned first) {
     Plan p;
     bool dry = false;
     if (stance > STANCE_AGGRESSIVE) {
+        // when this turn ends the fight anyway, statuses end with it, and only one of stone is cured (no EXP for them)
+        const bool ends = turn_ends_it(slot, stance);
         // nearly alone, with somebody turned or turning to stone: that first
         int able = 0;
         for (int i = 0; i < 3; i++) able += in_party(i) && actor(i).currentHP > 0 && !(actor(i).statusMask & (S_HELPLESS | S_SLOWNUMB));
-        if (able < 2 && (p = plan_cure(slot, k_grave, &dry, k_grave)).kind != Plan::NONE) return p;
+        if (able < 2 && (p = plan_cure(slot, ends ? k_stone : k_grave, &dry, ends ? k_stone : k_grave)).kind != Plan::NONE) return p;
         bool last = false;
         p = plan_care(slot, stance == STANCE_DEFENSIVE ? 70 : 50, &dry, &last);
-        if (last) return Plan{};
+        if (last) return (p = plan_cure(slot, k_stone, nullptr, k_stone)).kind != Plan::NONE ? p : strike(slot, stance, first);
         // a Limit that heals them does it for nothing
         if (limit.kind == LimitPick::HEAL && (p.kind != Plan::REVIVE || limit.revives)) return Plan{};
         if (p.kind != Plan::NONE) return p;
         if (limit.kind == LimitPick::CURE) return Plan{};
         bool dry_cure = false;
-        if ((p = plan_cure(slot, low ? 35 : 1, &dry_cure)).kind != Plan::NONE) return p;   // low on MP not for Poison and Darkness
+        // low on MP not for Poison and Darkness
+        if ((p = plan_cure(slot, ends ? k_stone : low ? 35 : 1, &dry_cure, ends ? k_stone : 15)).kind != Plan::NONE) return p;
         dry |= dry_cure;
         if (dry && (p = plan_ether(slot, stance, caster)).kind != Plan::NONE) return p;
-        if (stance == STANCE_DEFENSIVE && !low && !g_guarded[slot]) {
+        if (stance == STANCE_DEFENSIVE && !low && !g_guarded[slot] && !ends && !nearly_won(slot)) {
             if ((p = plan_support(slot, S_BARRIERS)).kind != Plan::NONE) return p;
             if ((p = plan_support(slot, S_REGEN)).kind != Plan::NONE) return p;
         }
     }
-    double worth = 0;
-    if (ready) {
-        // low on MP nothing is cast to save one, unless it would do nothing and this is a caster
-        const bool idle = limit.kind == LimitPick::WASTED;
-        if (low && !(idle && caster)) return Plan{};
-        if (low && (p = plan_ether(slot, stance, caster)).kind != Plan::NONE) return p;
-        p = plan_offense(slot, 1, &worth);
-        if (p.kind == Plan::NONE && caster) p = plan_offense(slot, 0.5, &worth);
-        if (!limit_waits(slot, limit, p.kind == Plan::NONE ? 0 : worth)) return Plan{};
-        p.why = "saves Limit";
-        return p;
-    }
-    if (low && stance != STANCE_ATTACK) {
-        p = plan_ether(slot, stance, caster);
-        if (p.kind != Plan::NONE || (!caster && !(stance == STANCE_AGGRESSIVE && stance_of(slot) == STANCE_AUTO))) return p;   // Auto has weighed that
-    }
-    if (stance != STANCE_AGGRESSIVE && !caster) return Plan{};
-    p = plan_offense(slot, 1, &worth);
-    if (p.kind == Plan::NONE && caster) p = plan_offense(slot, 0.5);
-    // no MP for what an Attack does as well: felling one
-    if (!caster && first == 1 && p.kind != Plan::NONE && weapon_fells(slot) >= worth * 0.9) return Plan{};
-    if (lost && first != 0x14) p.why = reaches_nobody(slot, weapon_elements(slot)) ? "can't reach" : first == 0x1A ? "immune to Flash" : "immune to Attack";
-    return p;
+    // an Ether first, when MP is low; not for a Limit, unless it would do nothing and this is a caster
+    if (low && (ready ? caster && limit.kind == LimitPick::WASTED : stance != STANCE_ATTACK) && (p = plan_ether(slot, stance, caster)).kind != Plan::NONE) return p;
+    return strike(slot, stance, first);
 }
 
 // The list is open: is the entry still what was chosen, and does the game let it be used?
@@ -863,7 +887,7 @@ bool plan_target_ok(const Plan &p) {
     }
     if (p.kind == Plan::OFFENSE) return p.all || actor(p.target).currentHP > 0;   // it can be aimed at until it is gone
     if (p.kind == Plan::HEAL && !hurt) return false;
-    if (p.kind == Plan::ETHER) return actor(p.target).currentHP > 0 && actor(p.target).currentMP < actor(p.target).maxMP && !attack_ends_it(p.target);
+    if (p.kind == Plan::ETHER) return actor(p.target).currentHP > 0 && actor(p.target).currentMP < actor(p.target).maxMP && !turn_ends_it(p.target);
     const bool up = actor(p.target).currentHP > 0;
     if (p.window == k_win_item && p.kind == Plan::HEAL) return up && item_does((unsigned)p.id, p.target, p.target).hp > 0;
     if (p.kind == Plan::CURE) return up && (p.all || (actor(p.target).statusMask & p.cures));

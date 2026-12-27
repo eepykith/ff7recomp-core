@@ -67,6 +67,42 @@ double rounds_left(int slot) {
     return hits / able;
 }
 
+// A round of the party's is all the enemies have left, by what each does when nobody needs help: no time for barriers.
+// Only a caster's attack spells count, and those of one on Aggressive; the others don't cast theirs.
+bool nearly_won(int slot) {
+    const Enemies f = enemies_after(slot);
+    int all = 0, able = 0;
+    for (int e = 4; e < 10; e++) if (f.standing >> e & 1u) all += f.left[e];
+    if (!all) return false;
+    if (first_command_does(slot, false) >= all) return true;                  // Slash-All
+    double each[10] = {}, hits = 0;
+    for (int s = 0; s < 3; s++) {
+        if (!is_able(s)) continue;
+        able++;
+        const int stance = stance_of(s) == STANCE_AUTO ? g_roles.now[s] : stance_of(s);
+        const bool casts = stance == STANCE_AGGRESSIVE || (stance > STANCE_ATTACK && casts_first(s));
+        const unsigned id = first_command(s);
+        for (int e = 4; e < 10; e++) {
+            if (!(f.standing >> e & 1u)) continue;
+            const Damage d = weapon_damage(s, e, id == 0x18);
+            double most = id == 0x1A ? 0 : d.hp * d.chance * (id == 0x19 ? 2 : 1);
+            if (casts) each_spell(s, [&](const Spell &p) {
+                if (p.kind != Plan::OFFENSE || !can_cast(s, p)) return;
+                const bool quadra = p.window == k_win_magic && has_quadra(s, p.id);
+                const Damage m = magic_damage(s, p.attack, e, false, quadra);
+                most = std::max(most, m.hp * m.chance * (quadra ? 4 : 1));
+            });
+            each[e] += most;
+        }
+    }
+    for (int e = 4; e < 10; e++) {
+        if (!(f.standing >> e & 1u)) continue;
+        if (each[e] <= 0) return false;
+        hits += std::ceil(f.left[e] * able / each[e]);
+    }
+    return hits <= able;
+}
+
 void judge_fight(int slot) {
     Roles &r = g_roles;
     int n = 0, up = 0;
@@ -155,12 +191,11 @@ bool has_chosen(int s) { Action w[4]; return actions_waiting(s, w, 4) > 0; }
 
 // Is the best attack spell clearly better than an Attack?
 bool good_magic(int slot, bool now, int after_ether) {
-    double worth = 0;
+    // at least what Aggressive casts one for (to_beat)
     g_after_ether = after_ether;
-    const Plan p = plan_offense(slot, 1, &worth);
+    const Plan p = plan_offense(slot, 1, nullptr, to_beat(slot) * ((now ? 1.0 : 1.1) + (g_roles.hard ? 0 : 0.3)));
     g_after_ether = 0;
-    if (p.kind == Plan::NONE) return false;
-    return worth > first_command_does(slot, false) * ((now ? 1.0 : 1.2) + (g_roles.hard ? 0 : 0.3));
+    return p.kind != Plan::NONE;
 }
 
 int role_of(int slot) {
@@ -171,7 +206,7 @@ int role_of(int slot) {
     const bool tough = r.heavy || r.hard, low = low_mp(slot);
     bool dry = false, last = false;
     plan_care(slot, 50, &dry, &last);
-    if (last) return STANCE_ATTACK;            // that ends it
+    if (last) return STANCE_BALANCED;          // their turn ends it (strike)
     if (slot == healer) {
         if (tough) return STANCE_DEFENSIVE;
         if (can_help(slot, 50)) return STANCE_BALANCED;
@@ -179,7 +214,7 @@ int role_of(int slot) {
     } else if (can_help(slot, 50)) {
         if (healer < 0 || has_chosen(healer) || !can_help(healer, 50) || saves_item(slot, healer, 50) || (someone_nearly_down(slot) && (!in_ready_line(healer) || more_than_one_turn(healer)))) return STANCE_BALANCED;
     }
-    if (slot != healer && tough && !low && !g_guarded[slot] && plan_support(slot, S_BARRIERS | S_REGEN).kind != Plan::NONE &&
+    if (slot != healer && tough && !low && !g_guarded[slot] && !turn_ends_it(slot) && !nearly_won(slot) && plan_support(slot, S_BARRIERS | S_REGEN).kind != Plan::NONE &&
         !gives_barriers(healer)) {
         dry = false;                           // Defensive heals as well, and that is the healer's; so no items either
         const SpellsOnly only;

@@ -50,7 +50,7 @@ unsigned unhurt_by_weapon(int slot) {
     return none;
 }
 
-struct Damage { int hp = 0; bool sure = false; };   // sure: it hits and does at least this
+struct Damage { int hp = 0; bool sure = false; double chance = 1; };   // sure: it hits and does at least this; chance: of a hit
 Damage damage_done(double d, uint32_t status, uint32_t barrier, bool shared, double takes, bool sure) {
     if (status & S_SADNESS) d *= 0.7;
     if (shared) d = d * 2 / 3;
@@ -88,7 +88,9 @@ Damage weapon_damage(int slot, int enemy, bool all = false) {
     if (state & 0x20) d /= 2;
     if (c.statusMask & S_FROG) d /= 4;
     d = d * std::min<int>(8, rd<uint8_t>(at(enemy, 0x12))) / 8;     // back attacks not counted on
-    return damage_done(d, e.statusMask, 1u << 16, all, takes, sure);
+    Damage done = damage_done(d, e.statusMask, 1u << 16, all, takes, sure);
+    done.chance = e.statusMask & S_OPEN ? 1 : std::clamp(hit, 0, 100) / 100.0;
+    return done;
 }
 
 // One hit of a Limit of a member's (auto_limits.h has its row): as weapon_damage, with what is its own. It can't miss.
@@ -118,14 +120,20 @@ Damage magic_damage(int slot, int attack, int enemy, bool shared, bool quadra) {
     if (out_of_reach(slot, a.elements) >> enemy & 1u) return {};
     int hit = rd<uint8_t>(k_attacks + 0x1C * (uint32_t)attack);
     bool sure = a.formula == 0x22 && (a.special & 0x85) == 0x85 && !(a.target & 0x80);
+    double chance = 1;
     if (hit != 255 && !(e.statusMask & S_OPEN_MAGIC)) {
         if (c.statusMask & S_FURY) hit -= hit * 3 / 10;
-        sure &= rd<uint8_t>(at(enemy, 0x4D)) <= 5 && hit + (int)c.level - (int)e.level / 2 > 95;
+        const int evades = rd<uint8_t>(at(enemy, 0x4D));
+        hit += (int)c.level - (int)e.level / 2;
+        sure &= evades <= 5 && hit > 95;
+        chance = std::clamp(hit, 0, 100) / 100.0 * (100 - std::min(evades, 100)) / 100;
     }
     const int defence = a.special & 0x400 ? std::min(512, changed(enemy, rd<uint16_t>(at(enemy, 0x22)), 3)) : 0;   // Ultima goes through it (0x5DBC26)
     double d = 6.0 * (changed(slot, c.magAtk, 1) + c.level) * (512 - defence) * a.power / 8192;
     if (quadra) d /= 2;
-    return damage_done(d, e.statusMask, 1u << 17, shared && !quadra && (a.target & 0xC) != 4, takes, sure);
+    Damage done = damage_done(d, e.statusMask, 1u << 17, shared && !quadra && (a.target & 0xC) != 4, takes, sure);
+    done.chance = chance;
+    return done;
 }
 
 // ---- what the party has already chosen ----
@@ -206,21 +214,37 @@ int weapon_target(int slot, unsigned can, int hand) {
     }
     return best;
 }
-// The HP the member's first command takes off the enemies, a round of theirs; whole: not only what they have left.
-int first_command_does(int slot, bool whole) {
+double usual_power(int slot) {
+    const uint8_t rule = rd<uint8_t>(k_weapons + k_weapon_stride * (uint32_t)slot + 2);
+    return rule == 0xA6 || rule == 0xA8 ? 16 : rule == 0xA7 ? 1.6 : 1;
+}
+// The HP the member's first command takes off the enemies, a round of theirs, by how often it hits (half as often in
+// Darkness); whole: not only what they have left; usual: the last weapons whose power weapon_damage puts at the least it
+// can be (by AP, the Limit gauge, those felled) count as any other weapon.
+int first_command_does(int slot, bool whole, bool usual = false) {
+    const double more = usual ? usual_power(slot) : 1;
     const Enemies f = enemies_after(slot);
     const unsigned id = first_command(slot), can = f.up & ~out_of_reach(slot, weapon_elements(slot));
     const int e = weapon_target(slot, can, -1), hits = id == 0x19 ? 2 : id == 0x1B ? 4 : 1;   // 2x-Cut, 4x-Cut
-    int total = 0, left = 0;
-    if (id == 0x18) {                          // Slash-All
-        for (int i = 4; i < 10; i++) if (can >> i & 1u) { const int d = weapon_damage(slot, i, true).hp; total += whole ? d : std::min(d, std::max(0, f.left[i])); }
-        return total;
+    int left = 0;
+    if (id == 0x18 || id == 0x1A) {            // Slash-All; Flash: Death at half the weapon's hit rate (0x5CA651)
+        double total = 0;
+        unsigned near = 0;                     // those "all" reaches, in a pincer attack
+        for (int i = 4; i < 10 && !near; i++) if (f.up >> i & 1u) near = group_of(i);
+        for (int i = 4; i < 10; i++) {
+            if (!(can & near & 1u << i)) continue;
+            const Damage d = weapon_damage(slot, i, true);
+            const int has = std::max(0, f.left[i]);
+            if (id == 0x1A) total += d.hp && can_get(i, 1) ? has * d.chance / 2 : 0;
+            else total += d.chance * (whole ? d.hp * more : std::min(d.hp * more, (double)has));
+        }
+        return (int)total;
     }
     if (e < 0) return 0;
     if (id == 0x1B) { for (int i = 4; i < 10; i++) if (can >> i & 1u) left += std::max(0, f.left[i]); }
     else left = std::max(1, f.left[e]);
-    total = weapon_damage(slot, e).hp * hits;
-    return whole ? total : std::min(total, left);
+    const Damage d = weapon_damage(slot, e);
+    return (int)(d.chance * (whole ? d.hp * more * hits : std::min(d.hp * more * hits, (double)left)));
 }
 // The HP of the enemy a plain Attack is sure to fell now, the most of them; 0: none.
 int weapon_fells(int slot) {
@@ -232,4 +256,21 @@ int weapon_fells(int slot) {
         if (d.sure && d.hp >= f.left[e]) most = std::max(most, f.left[e]);
     }
     return most;
+}
+// What an attack spell must take off the enemies to be worth its MP to one who is no caster: clearly more than the first
+// command does for nothing. When that fells the enemy it goes to, who may have little left to lose, on whichever it does the most.
+double to_beat(int slot) {
+    const unsigned id = first_command(slot);
+    double most = first_command_does(slot, false, true);
+    if (id != 0x18 && id != 0x1A && id != 0x1B) {
+        const Enemies f = enemies_after(slot);
+        const int to = weapon_target(slot, f.up & ~out_of_reach(slot, weapon_elements(slot)), -1);
+        const bool falls = to >= 0 && weapon_damage(slot, to).hp * usual_power(slot) * (id == 0x19 ? 2 : 1) >= f.left[to];
+        for (int e = 4; falls && e < 10; e++) {
+            if (!(f.standing >> e & 1u)) continue;
+            const Damage d = weapon_damage(slot, e);
+            most = std::max(most, d.chance * std::min(d.hp * usual_power(slot) * (id == 0x19 ? 2 : 1), (double)f.left[e]));
+        }
+    }
+    return most / 0.9;
 }
