@@ -8,7 +8,8 @@
 //
 // A full gauge puts Limit in Attack's place, it fills no further, and it is kept from battle to battle. So one
 // is kept only where a spell can be cast instead: one that would do nothing now, or a strong one on enemies a
-// spell fells as well; against a boss a Limit that does damage never waits.
+// spell fells as well; against a boss a Limit that does damage never waits, nor does it in
+// Balanced and Defensive (strike), whose MP is for healing.
 //
 // A Limit has a row of its own in the attack data's form (k_limits, 0x1C each; 0x91F6D4 in the exe): of the weapon it
 // takes only the critical rate. +0xC target flags (2 the enemies, 4 several, 0x80 one of them anew for each

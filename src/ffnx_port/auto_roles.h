@@ -75,13 +75,15 @@ bool nearly_won(int slot) {
     for (int e = 4; e < 10; e++) if (f.standing >> e & 1u) all += f.left[e];
     if (!all) return false;
     if (first_command_does(slot, false) >= all) return true;                  // Slash-All
+    const bool only = !(f.standing & (f.standing - 1));
     double each[10] = {}, hits = 0;
     for (int s = 0; s < 3; s++) {
         if (!is_able(s)) continue;
         able++;
-        const int stance = stance_of(s) == STANCE_AUTO ? g_roles.now[s] : stance_of(s);
+        const int stance = stance_now(s);
         const bool casts = stance == STANCE_AGGRESSIVE || (stance > STANCE_ATTACK && casts_first(s));
         const unsigned id = first_command(s);
+        const int keep = casts && casts_first(s) ? heal_reserve(s, stance) : 0;   // as strike does
         for (int e = 4; e < 10; e++) {
             if (!(f.standing >> e & 1u)) continue;
             const Damage d = weapon_damage(s, e, id == 0x18);
@@ -90,7 +92,9 @@ bool nearly_won(int slot) {
                 if (p.kind != Plan::OFFENSE || !can_cast(s, p)) return;
                 const bool quadra = p.window == k_win_magic && has_quadra(s, p.id);
                 const Damage m = magic_damage(s, p.attack, e, false, quadra);
-                most = std::max(most, m.hp * m.chance * (quadra ? 4 : 1));
+                const double does = m.hp * m.chance * (quadra ? 4 : 1);
+                if (keep && !leaves(s, p, keep) && !(only && does >= f.left[e]) && !hardly_hits(s, does)) return;
+                most = std::max(most, does);
             });
             each[e] += most;
         }
@@ -149,6 +153,8 @@ int choose_healer() {
 }
 
 bool is_healer(int slot) { return choose_healer() == slot; }
+bool now_healer(int slot) { return g_roles.healer == slot; }     // as last chosen
+int stance_now(int slot) { return stance_of(slot) == STANCE_AUTO ? g_roles.now[slot] : stance_of(slot); }
 
 // What this member can do now for those who need it, not counting those a waiting action helps; an Ether for a spell.
 Plan help_of(int s, int pct) {

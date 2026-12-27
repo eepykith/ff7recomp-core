@@ -246,6 +246,8 @@ int first_command_does(int slot, bool whole, bool usual = false) {
     const Damage d = weapon_damage(slot, e);
     return (int)(d.chance * (whole ? d.hp * more * hits : std::min(d.hp * more * hits, (double)left)));
 }
+// Next to a spell that does `spell`, the first command is as good as nothing: a caster turned Small, or armour.
+bool hardly_hits(int slot, double spell) { return first_command_does(slot, true) * 20.0 < spell; }
 // The HP of the enemy a plain Attack is sure to fell now, the most of them; 0: none.
 int weapon_fells(int slot) {
     const Enemies f = enemies_after(slot);

@@ -1015,6 +1015,32 @@ int main() {
         m = fight(STANCE_AGGRESSIVE); arms(0, 160); learn(0, 6, FIRE); who[4].currentHP = 300; who[5].currentHP = 9000; wr<uint16_t>(at(4, 0x20), 460); check(weapon_target(0, 0x30, -1) == 4 && weapon_damage(0, 4).hp < 225, "(the armoured one is nearest)"); run(m, 200);
         check(m.list == 6 && m.entry == FIRE, "an Attack counts by the enemy it goes to, unless that one falls");
     }
+    {   // a caster who heals keeps the MP for one heal: Cure2 24, Fire 4
+        const auto mage = [&](int stance, int mp, int hp = 9000) { Game n = fight(stance); stats(0, 37, 50); learn(0, 6, FIRE); learn(0, 6, FIRE3); learn(0, 6, CURE2); who[0].maxMP = 100; who[0].currentMP = mp; who[4].currentHP = who[5].currentHP = hp; return n; };
+        for (int stance : { STANCE_BALANCED, STANCE_DEFENSIVE }) {
+            Game m = mage(stance, 100); run(m, 300); check(cast(m, 6, FIRE3, 4, false), "MP to spare: the strong spell");
+            m = mage(stance, 60); run(m, 300); check(cast(m, 6, FIRE, 4, false), "a cheap one, when the strong one would take the heal's MP");
+            m = mage(stance, 28); run(m, 300); check(cast(m, 6, FIRE, 4, false), "down to a heal's worth");
+            m = mage(stance, 27); run(m, 300); check(attacked(m), "then an Attack");
+            m = mage(stance, 27); who[1].currentHP = 200; run(m, 300); check(cast(m, 6, CURE2, 1, false), "and the heal when it is needed");
+            m = mage(stance, 23); run(m, 300); check(cast(m, 6, FIRE, 4, false), "nothing to keep, when it can't pay for the heal any more");
+            m = mage(stance, 27, 200); who[5].currentHP = 0; wr<uint16_t>(k_selectable, 0x0017); run(m, 300); check(cast(m, 6, FIRE, 4, false), "the spell that ends the fight may take it");
+            m = mage(stance, 27); weapon(0, CUT); away(4); away(5); run(m, 300); check(cast(m, 6, FIRE, 4, false) && !m.defended, "and so may one where an Attack can't reach"); away(4, 0); away(5, 0);
+            m = mage(stance, 10); wr<uint8_t>(entry_of(0, 6, CURE2), 0xFF); run(m, 300); check(cast(m, 6, FIRE, 4, false), "one without a heal casts to the last");
+            m = mage(stance, 27); for (int e : { 4, 5 }) wr<uint16_t>(at(e, 0x20), 510); run(m, 300); check(cast(m, 6, FIRE, 4, false), "and one whose Attack does as good as nothing");
+            m = mage(stance, 60); for (int e : { 4, 5 }) wr<uint16_t>(at(e, 0x20), 510); run(m, 300); check(cast(m, 6, FIRE, 4, false), "who still casts a cheap one first");
+        }
+        Game m = mage(STANCE_AGGRESSIVE, 27); run(m, 300); check(cast(m, 6, FIRE, 4, false), "Aggressive casts to the last");
+        m = mage(STANCE_AUTO, 27); run(m, 300); check(attacked(m), "on Auto the healer keeps it as well");
+        // the Attack is sure to end it and Fire is not: planned and checked by the same stance
+        m = mage(STANCE_AGGRESSIVE, 24, 90); who[5].currentHP = 0; wr<uint16_t>(k_selectable, 0x0017); wr<uint8_t>(at(4, 0x4D), 10); attack(FIRE, 4, 0x0F, 0x22, 8, 100, 0xFF, ~0u, 1, 0xFDFF); ethers(7, 3, 9);
+        check(weapon_fells(0) == 90 && !turn_ends_it(0, STANCE_AGGRESSIVE) && turn_ends_it(0, STANCE_BALANCED), "(only one stance ends it)");
+        run(m, 300); check(m.list == 5, "an Ether planned in Aggressive isn't given up for what Balanced does");
+        // out of reach the MP isn't kept, so the fight is as good as won
+        m = mage(STANCE_DEFENSIVE, 60, 1860); learn(0, 6, BARRIER); who[5].currentHP = 0; wr<uint16_t>(k_selectable, 0x0017); weapon(0, CUT); weapon(2, CUT); away(4);
+        check(nearly_won(0), "nearly won, with the spell a caster out of reach does cast"); run(m, 300); check(cast(m, 6, FIRE3, 4, false), "so no Barrier"); away(4, 0);
+        m = mage(STANCE_AUTO, 27); learn(1, 6, CURE2); ff7_booster_stance_of[1] = STANCE_BALANCED; run(m, 300); check(cast(m, 6, FIRE, 4, false), "but not when somebody else is the healer"); ff7_booster_stance_of[1] = -1;
+    }
     {   // Quadra Magic, a Limit, an enemy that falls meanwhile
         const auto quadra = [](int i) { wr<uint8_t>(entry_of(0, 6, i) + 4, 3); wr<uint8_t>(entry_of(0, 6, i) + 5, 7); };
         attack(20, 4, 0x0F, 0x22, 20, 0xFF, 0xFF, ~0u, 0, 0xFDFF);
@@ -1319,7 +1345,7 @@ int main() {
         // Omnislash
         for (int stance : { STANCE_AGGRESSIVE, STANCE_BALANCED, STANCE_DEFENSIVE, STANCE_AUTO }) {
             const auto omni = [&](int n) { m = ready(stance); hp(n); limit_row(0, 0, 6, 0x97, 0x11, 12, 0xFF, ~0u, 0, 15, 0xFFFF, 0xDFFF); none(1); learn(0, 6, FIRE); m.next = 6; };
-            omni(100); run(m, 200); check(cast(m, 6, FIRE, 4, false), "Omnislash is kept from enemies nearly down");
+            omni(100); run(m, 200); check(stance == STANCE_BALANCED || stance == STANCE_DEFENSIVE ? m.cmd == 0x14 : cast(m, 6, FIRE, 4, false), "Omnislash is kept from enemies nearly down, but not for MP that is for healing");
             omni(9000); run(m, 200); check(m.limit == 0, "and used on healthy ones");
             omni(100); boss(); run(m, 200); check(m.limit == 0, "and on a boss");
         }
@@ -1329,6 +1355,10 @@ int main() {
             aerith(stance); who[0].currentMP = 90; run(m, 200); check(cast(m, 6, FIRE, 4, false), "low on MP a caster still keeps a Healing Wind nobody needs");
             aerith(stance); takes(0, 0, 4); takes(1, 0, 4); run(m, 200); check(m.list == 6 && m.entry == FIRE, "and with a spell they half resist");
             aerith(stance); who[0].currentMP = 9; ethers(7, 3, 9); run(m, 200); check(m.list == 5, "or drinks an Ether");
+            const bool keeps = stance != STANCE_AGGRESSIVE;    // Auto: the healer
+            const auto heals = [&](int mp) { aerith(stance); learn(0, 6, FIRE3); learn(0, 6, CURE2); who[0].maxMP = 100; who[0].currentMP = mp; };
+            heals(60); run(m, 300); check(cast(m, 6, keeps ? FIRE : FIRE3, 4, false), "with a Healing Wind kept too, the MP for a Cure stays");
+            heals(27); run(m, 300); check(keeps ? m.limit == 0 : cast(m, 6, FIRE, 4, false), "rather than spend it, the Limit");
             aerith(stance); seal_evil(1); hp(30); run(m, 200); check(cast(m, 6, FIRE, 4, false), "no Seal Evil on enemies about to fall");
         }
         const auto gospel = [&](int left) { m = ready(STANCE_AGGRESSIVE); limit_row(0, 0, 0x14, 0x15, 0x08, 32, 0x3F, 1u << 24, 0xFF, 0xFF, 0x200, 0xF6FF); none(1); learn(0, 6, FIRE); m.next = 5; m.start = 0; for (int i = 0; i < 3; i++) who[i].currentHP = left; };
