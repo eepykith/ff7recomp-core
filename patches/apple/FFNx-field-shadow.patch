@@ -1,0 +1,81 @@
+diff --git a/misc/FFNx.field.shadow.frag b/misc/FFNx.field.shadow.frag
+index 0231a3f..06e1c1a 100644
+--- a/misc/FFNx.field.shadow.frag
++++ b/misc/FFNx.field.shadow.frag
+@@ -43,7 +43,7 @@ void main()
+         gl_FragColor = vec4(0.0, 0.0, 0.0, mix(0.0, 1.0 -  shadowFactor, v_color0.a));
+     }
+ 
+-#if BGFX_SHADER_LANGUAGE_HLSL > 400
++#if BGFX_SHADER_LANGUAGE_HLSL > 400 || BGFX_SHADER_LANGUAGE_METAL   // FF7Recomp: Metal too
+     // Offsets depth to prevent some weird occlusion problems with field 2D tiles
+     float depthOffset = 0.0075;
+     gl_FragDepth =  (1.0 + depthOffset) * gl_FragCoord.z - depthOffset;
+diff --git a/misc/FFNx.pcf.sh b/misc/FFNx.pcf.sh
+index 015bd93..74d8869 100644
+--- a/misc/FFNx.pcf.sh
++++ b/misc/FFNx.pcf.sh
+@@ -38,17 +38,27 @@ float sampleShadowMap(vec2 base_uv, float u, float v, float shadowMapSizeInv, fl
+ 
+     float shadowFactor = shadow2D(tex_3, shadowUv);
+ 
++    // FF7Recomp: the per-floor fade is applied once per pixel (fieldShadowFade)
++
++    return shadowFactor;
++}
++
+ #ifdef FIELD_SHADOW
+-#if BGFX_SHADER_LANGUAGE_HLSL > 400
+-    // Fade out shadows as the vertical distance between occluder and walkmesh increases
+-    // This is to prevent shadows being projected to multiple floors
++#if BGFX_SHADER_LANGUAGE_HLSL > 400 || BGFX_SHADER_LANGUAGE_METAL
++#define FF7R_FIELD_SHADOW_FADE 1
++// Fade out shadows as the vertical distance between occluder and walkmesh increases
++// This is to prevent shadows being projected to multiple floors
++// FF7Recomp: built for Metal too, and once per pixel at the PCF centre, not once per PCF tap (Android FF7Recomp #96)
++float fieldShadowFade(vec2 uv, vec3 worldSpacePos)
++{
++    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
+ 
++    mat4 lightToWorld = mul(invViewMatrix, lightInvViewProjTexMatrix);
+     float shadowDistance = 0.0;
+-    vec4 lightDepths = textureGather(tex_4, shadowUv.xy, 0);
++    vec4 lightDepths = textureGather(tex_4, uv, 0);
+     for(int i = 0; i < 4; ++i)
+     {
+-        vec4 shadowPos = vec4(shadowUv.xy, lightDepths[i], 1.0);
+-        vec4 worldSpaceShadowPos = mul(mul(invViewMatrix, lightInvViewProjTexMatrix), shadowPos);
++        vec4 worldSpaceShadowPos = mul(lightToWorld, vec4(uv, lightDepths[i], 1.0));
+         worldSpaceShadowPos.xyz /= worldSpaceShadowPos.w;
+ 
+         shadowDistance = max(shadowDistance, worldSpaceShadowPos.z - worldSpacePos.z);
+@@ -56,15 +66,11 @@ float sampleShadowMap(vec2 base_uv, float u, float v, float shadowMapSizeInv, fl
+ 
+     float shadowFadeStartDistance = fieldShadowData.y;
+     float fadeRange = fieldShadowData.z;
+-    float fadeFactor = max(0.0, min(1.0, (shadowDistance - shadowFadeStartDistance) / fadeRange));
+-
+-    shadowFactor = mix(shadowFactor, 1.0, fadeFactor);
++    return max(0.0, min(1.0, (shadowDistance - shadowFadeStartDistance) / fadeRange));
++}
+ #endif
+ #endif
+ 
+-    return shadowFactor;
+-}
+-
+ // Shadow filtering (OptimizedPCF)
+ // https://github.com/TheRealMJP/Shadows/blob/master/Shadows/Mesh.hlsl
+ float sampleShadowMapPCF7x7(vec3 shadowPos, vec3 worldSpacePos)
+@@ -132,5 +138,9 @@ float sampleShadowMapPCF7x7(vec3 shadowPos, vec3 worldSpacePos)
+     vec2 baseUvShifted = abs(base_uv * 2.0 - 1.0);
+     float fadeCoeff = saturate(max(baseUvShifted.x, baseUvShifted.y) - 0.9) / 0.1;
+ 
+-    return mix(sum * 1.0 / 2704.0, 1.0, fadeCoeff);
++    float pcf = sum * 1.0 / 2704.0;
++#ifdef FF7R_FIELD_SHADOW_FADE
++    pcf = mix(pcf, 1.0, fieldShadowFade(shadowPos.xy, worldSpacePos));
++#endif
++    return mix(pcf, 1.0, fadeCoeff);
+ }
+\ No newline at end of file

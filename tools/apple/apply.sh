@@ -10,6 +10,9 @@
 #                       Skill aura, Safer Sephiroth's face, tinted palettes, Shadow Flare and the
 #                       menu's fade to the screen's edges; plus the music settings a mod asks for
 #                       (mod.xml's <FFNxConfig>)
+#   FFNx-field-shadow   Advanced lighting's field shadows: the depth offset (no strips cut out by
+#                       background tiles) and the fade before lower floors, which FFNx builds for
+#                       Direct3D 11 only, on Metal too
 #   pcrecomp            Darwin's mmap flags, guest heap double frees, guest globals for the
 #                       game's separate library
 #   bx, openpsf, highly_experimental, soloud
@@ -48,6 +51,7 @@ else
   apply FFNx-edr FFNx
   apply FFNx-1.26-fixes FFNx
 fi
+apply FFNx-field-shadow FFNx
 apply pcrecomp pcrecomp
 apply bx bx
 apply highly_experimental deps/highly_experimental
