@@ -438,9 +438,10 @@ int main() {
         g_picks[0].told = true; g_picks[2].a.targets = 1; check(has("\"pick\":[{\"who\":0,") && has("{\"who\":1,\"to\":-4,"), "none of, or for, one who is gone");
         for (Pick &p : g_picks) p = Pick{};
         party(0, 3, 2); check(to(G_TARGET, 0) == 0 && to(G_SWITCH, 2) == 2, "a full party: as before");
-        // the flashback in Kalm: Young Cloud and Sephiroth are in no list, but have their turns
-        m = start(9, 10, 0xFF); wr<uint8_t>(k_slot, 0); check(has("\"who\":0") && to(G_TARGET, 1) == 1, "somebody the list leaves out still chooses");
-        m = start(9, 2, 0xFF); wr<uint8_t>(k_slot, 0); check(has("\"who\":1") && to(G_TARGET, 0) == 1, "after those who are in it");
+        // the flashback in Kalm: Young Cloud and Sephiroth are listed like anyone else
+        m = start(9, 10, 0xFF); wr<uint8_t>(k_slot, 0); check(has("\"who\":0") && to(G_TARGET, 1) == 1, "a guest chooses, and the other is tapped");
+        m = start(9, 2, 0xFF); wr<uint8_t>(k_slot, 0); check(has("\"who\":0") && to(G_TARGET, 0) == 0 && to(G_TARGET, 1) == 1, "a guest keeps their place");
+        m = start(0, 0xFF, 10); wr<uint8_t>(k_slot, 2); check(has("\"who\":1") && to(G_TARGET, 1) == 2, "a guest after a gap");
         st(-1); party(0, 0, 0);
     }
     // ---- stances ----

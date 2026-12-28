@@ -56,6 +56,17 @@ const char *mode_name(int m) {
 
 // Each actor's ATB gauge in battle (0..0xFFFF), 0x44 bytes apart (1.02 US).
 constexpr uint32_t k_atb = 0x9A8B14, k_atb_stride = 0x44;
+// The save record of whoever is in the party as `id`; null for an empty place. 0-8 are their own.
+// The guests of the Kalm flashback, Young Cloud (9) and Sephiroth (10), borrow a record that then
+// carries their number, and is found by it as the game finds a name (0x419DDC). Cait Sith's (6) and
+// Vincent's (7) are the two lent, the answer should no record carry it.
+const savemap_char *party_record(const savemap *sm, unsigned id) {
+    if (id < 9) return &sm->chars[id];
+    if (id > 10) return nullptr;
+    for (int i = 0; i < 9; i++) if ((unsigned char)sm->chars[i].id == id) return &sm->chars[i];
+    return &sm->chars[id - 3];
+}
+
 // The party's Barrier and MBarrier gauges as the status window draws them (0x6DD73F, 0x6DD77D):
 // two words in the battle menu's record of each slot, 254 for a full bar, 0 without one.
 constexpr uint32_t k_barrier = 0xDBA498 + 0x1C, k_barrier_stride = 0x440;
@@ -612,8 +623,9 @@ std::string build_snapshot() {
     bool first = true;
     for (int slot = 0; slot < 3; slot++) {
         const unsigned id = (unsigned char)sm->party_members[slot];
-        if (id >= 9) continue;
-        const savemap_char &c = sm->chars[id];
+        const savemap_char *record = party_record(sm, id);
+        if (!record) continue;   // an empty place
+        const savemap_char &c = *record;
         unsigned hp = c.hp, mhp = c.max_hp, mp = c.mp, mmp = c.max_mp;
         // max_hp/max_mp are the game's last stat calculation (menu, battle); a member who
         // joined since has stale ones: the base values are the best guess until then
@@ -638,7 +650,7 @@ std::string build_snapshot() {
                  first ? "" : ",", ff7_name(c.name, sizeof c.name).c_str(), id, (int)(unsigned char)c.level,
                  hp, mhp, mp, mmp, (unsigned)c.current_limit_bar, (int)c.current_limit_level, atb);
         j += b;
-        snprintf(b, sizeof b, ",\"own\":%d", ff7_booster_stance_of[id]);   // their own stance, -1 the party's
+        snprintf(b, sizeof b, ",\"own\":%d", id < 9 ? ff7_booster_stance_of[id] : -1);   // their own stance, -1 the party's (a guest has none)
         j += b;
         if (queued) j += ",\"queued\":1";
         if (battle) {
