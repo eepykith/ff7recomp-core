@@ -740,8 +740,8 @@ std::string build_snapshot() {
             // a scripted stand-in: no name, 1 HP, never offered as a target (the Rufus fight's
             // actors 6 and 7, seen 2026-12-09, flags 0x85 / 0x84, type 2)
             if (!aimable && name.empty() && a.maxHP <= 1) continue;
-            snprintf(b, sizeof b, "%s{\"slot\":%d,\"name\":\"%s\",\"hp\":%d,\"mhp\":%d,\"lv\":%d,", first ? "" : ",", i - 3,
-                     name.c_str(), shown_hp(i, a.currentHP, a.maxHP), a.maxHP, (int)a.level);
+            snprintf(b, sizeof b, "%s{\"slot\":%d,\"name\":\"%s\",\"hp\":%d,\"mhp\":%d,\"mp\":%d,\"mmp\":%d,\"lv\":%d,", first ? "" : ",", i - 3,
+                     name.c_str(), shown_hp(i, a.currentHP, a.maxHP), a.maxHP, (int)a.currentMP, (int)a.maxMP, (int)a.level);
             j += b;
             if (a.index < 3) enemy_details(j, (const uint8_t *)G2H((k_scene_enemies + 0xB8u * a.index)), a.statusMask);
             j.back() = '}';
