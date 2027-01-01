@@ -2243,6 +2243,23 @@ EDITS = [
      '                        if (size > 0.5f * head_size) facial = nullptr;\n'
      '                    }\n'
      '                }\n'),
+    # Android #176 (2.0.84, ee7b39ef): back in the same field after a battle, the game has freed and
+    # reloaded its models, but the facial cache kept pointers to the old ones (only a change of field
+    # cleared them, and this reset dropped just the lighting). When a new head landed on an old one's
+    # address before its own model had blinked, prepare_facial_lighting read the freed animation.
+    # ff7_field_blink_eye_sub_649B50 fills these again, so forgetting them at field enter costs nothing.
+    ('ff7/field/kawai_eyetx.cpp',
+     '        for (auto& cache : facial_textures) cache.lighting = {};\n',
+     '        for (auto& cache : facial_textures)\n'
+     '        {\n'
+     '            cache.lighting = {};\n'
+     '            // FF7Recomp (Android #176): the models these belong to were freed with the last field\n'
+     '            cache.facial_polygon = nullptr;\n'
+     '            cache.facial_primitives = {};\n'
+     '            cache.facial_set = nullptr;\n'
+     '            cache.facial_animation = nullptr;\n'
+     '            cache.facial_bone = 0;\n'
+     '        }\n'),
     # GitHub #96 follow-up: Advanced lighting off in battles (ff7r_lighting_off_in_battle), for
     # phones that run it in fields and on the world map but slow down in battles. FFNx reads
     # enable_lighting per draw (its logo already switches it off and back at run time); with the
